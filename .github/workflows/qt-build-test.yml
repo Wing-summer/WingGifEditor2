@@ -2,52 +2,42 @@ name: CMake build check
 
 on: [push, pull_request]
 
-env:
-  BUILD_TYPE: Release
+permissions:
+  contents: read
 
 jobs:
   build-test:
-    runs-on: ${{ matrix.os }}
-
     strategy:
-      matrix: 
-        os: [windows-latest, ubuntu-latest]
-        arch: [win64_msvc2022_64, linux_gcc_64]
-        exclude:
-          - os: windows-latest
-            arch: linux_gcc_64
-          - os: ubuntu-latest
-            arch: win64_msvc2022_64
-
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2022, arch: win64_msvc2022_64}
+          - {os: ubuntu-24.04, arch: linux_gcc_64}
+    runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v3
-      with:
-        submodules: 'recursive'
-        token: ${{ secrets.CONTRIBUTORS_TOKEN }}
-    - name: Install Qt
-      # Installs the Qt SDK
-      uses: jurplel/install-qt-action@v3
-      with:
-        version: 6.10.0
-        host: ${{ matrix.os == 'windows-latest' && 'windows' || 'linux' }}
-        target: 'desktop'
-        arch: ${{ matrix.arch }}
-        tools: 'tools_ninja'
-        cache: true
-
-    - uses: ilammy/msvc-dev-cmd@v1
-
-    - name: Configure CMake
-      # Configure CMake in a 'build' subdirectory. `CMAKE_BUILD_TYPE` is only required if you are using a single-configuration generator such as make.
-      # See https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html?highlight=cmake_build_type
-      run: cmake -G Ninja -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DWINGGIF_USE_FRAMELESS=ON
-
-    - name: Build
-      # Build your program with the given configuration
-      run: cmake --build ${{github.workspace}}/build --config ${{env.BUILD_TYPE}}      
-
-    - uses: actions/upload-artifact@v4
-      with:
-        name: WingGifEditor2-${{ matrix.os == 'windows-latest' && 'windows' || 'linux' }}-${{ matrix.qt_version }}-build-cache
-        path: ${{github.workspace}}/build
-    
+      - name: Use HTTPS for GitHub submodules
+        shell: bash
+        run: |
+          git config --global url.https://github.com/.insteadOf 'git@github.com:'
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/install-qt
+        with:
+          version: '6.12.1'
+          arch: ${{ matrix.arch }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libgl1-mesa-dev libegl-dev libxcb-cursor0 libxkbcommon-dev libx11-xcb-dev
+      - name: Configure
+        run: cmake -G Ninja -S . -B build -DCMAKE_BUILD_TYPE=Release -DWINGGIF_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test GIF round trips
+        run: ctest --test-dir build --output-on-failure

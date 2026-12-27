@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -17,25 +17,35 @@
 
 #include "framelesshelper.h"
 
-#include "widgetframe/windowbutton.h"
-#include <QGuiApplication>
-#include <QHBoxLayout>
+#include <QAbstractScrollArea>
+#include <QApplication>
+#include <QDockWidget>
 #include <QLabel>
+#include <QMainWindow>
+#include <QProgressDialog>
+#include <QStyle>
 #include <QTimer>
-#include <QVBoxLayout>
+
 #include <QWKWidgets/widgetwindowagent.h>
 
-FramelessHelper::FramelessHelper(QWidget *parent, bool isDialog)
-    : QObject(parent) {
+#include "class/settings/settingmanager.h"
+#include "class/settings/thememanager.h"
+#include "eventfilter.h"
+#include "widgetframe/windowbutton.h"
+
+FramelessHelper::FramelessHelper(QWidget *parent) : QObject(parent) {
     Q_ASSERT(parent);
 
     auto windowAgent = new QWK::WidgetWindowAgent(parent);
     windowAgent->setup(parent);
 
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     auto iconButton = new QWK::WindowButton();
     iconButton->setObjectName(QStringLiteral("icon-button"));
     iconButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    iconButton->setIconNormal(parent->windowIcon());
+    connect(parent, &QWidget::windowIconChanged, iconButton,
+            &QWK::WindowButton::setIconNormal);
 
     auto minButton = new QWK::WindowButton();
     minButton->setObjectName(QStringLiteral("min-button"));
@@ -54,36 +64,49 @@ FramelessHelper::FramelessHelper(QWidget *parent, bool isDialog)
     closeButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
 #endif
 
-    m_windowBar = new QWK::WindowBar();
+    m_windowBar = new QWK::WindowBar(parent);
 
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     m_windowBar->setIconButton(iconButton);
     m_windowBar->setMinButton(minButton);
     m_windowBar->setMaxButton(maxButton);
     m_windowBar->setCloseButton(closeButton);
 #endif
     m_windowBar->setHostWidget(parent);
+    parent->installEventFilter(this);
 
     windowAgent->setTitleBar(m_windowBar);
 
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     windowAgent->setSystemButton(QWK::WindowAgentBase::WindowIcon, iconButton);
     windowAgent->setSystemButton(QWK::WindowAgentBase::Minimize, minButton);
     windowAgent->setSystemButton(QWK::WindowAgentBase::Maximize, maxButton);
     windowAgent->setSystemButton(QWK::WindowAgentBase::Close, closeButton);
-#endif
-
-    if (isDialog) {
+    if (parent->windowType() == Qt::Dialog) {
         minButton->hide();
         maxButton->hide();
     }
+#endif
 
     windowAgent->setHitTestVisible(m_windowBar, false);
 
-#ifndef Q_OS_MAC
-    connect(m_windowBar, &QWK::WindowBar::minimizeRequested, parent,
+#ifdef Q_OS_WIN
+    auto &themes = ThemeManager::instance();
+    windowAgent->setWindowAttribute(QStringLiteral("dark-mode"),
+                                    themes.currentTheme() ==
+                                        ThemeManager::Theme::Dark);
+    connect(&themes, &ThemeManager::sigOnThemeChanged, this,
+            [windowAgent](ThemeManager::Theme theme) {
+                windowAgent->setWindowAttribute(QStringLiteral("dark-mode"),
+                                                theme ==
+                                                    ThemeManager::Theme::Dark);
+            });
+#endif
+
+#ifndef Q_OS_MACOS
+    connect(m_windowBar, &QWK::WindowBar::sigOnMinimizeRequested, parent,
             &QWidget::showMinimized);
-    connect(m_windowBar, &QWK::WindowBar::maximizeRequested, parent,
+    connect(m_windowBar, &QWK::WindowBar::sigOnMaximizeRequested, parent,
             [parent, maxButton](bool max) {
                 if (max) {
                     parent->showMaximized();
@@ -97,7 +120,7 @@ FramelessHelper::FramelessHelper(QWidget *parent, bool isDialog)
                 // events to the button.
                 emulateLeaveEvent(maxButton);
             });
-    connect(m_windowBar, &QWK::WindowBar::closeRequested, parent,
+    connect(m_windowBar, &QWK::WindowBar::sigOnCloseRequested, parent,
             &QWidget::close);
 #endif
 }
@@ -108,37 +131,107 @@ void FramelessHelper::emulateLeaveEvent(QWidget *widget) {
         return;
     }
     QTimer::singleShot(0, widget, [widget]() {
-#if (QT_VERSION >= QT_VERSION_CHECK(5, 14, 0))
         const QScreen *screen = widget->screen();
-#else
-        const QScreen *screen = widget->windowHandle()->screen();
-#endif
         const QPoint globalPos = QCursor::pos(screen);
         if (!QRect(widget->mapToGlobal(QPoint{0, 0}), widget->size())
                  .contains(globalPos)) {
             QCoreApplication::postEvent(widget, new QEvent(QEvent::Leave));
             if (widget->testAttribute(Qt::WA_Hover)) {
-                const QPoint localPos = widget->mapFromGlobal(globalPos);
                 const QPoint scenePos =
                     widget->window()->mapFromGlobal(globalPos);
                 static constexpr const auto oldPos = QPoint{};
                 const Qt::KeyboardModifiers modifiers =
                     QGuiApplication::keyboardModifiers();
-#if (QT_VERSION >= QT_VERSION_CHECK(6, 4, 0))
                 const auto event = new QHoverEvent(
                     QEvent::HoverLeave, scenePos, globalPos, oldPos, modifiers);
-                Q_UNUSED(localPos);
-#elif (QT_VERSION >= QT_VERSION_CHECK(6, 3, 0))
-                const auto event =  new QHoverEvent(QEvent::HoverLeave, localPos, globalPos, oldPos, modifiers);
-                Q_UNUSED(scenePos);
-#else
-                const auto event =  new QHoverEvent(QEvent::HoverLeave, localPos, oldPos, modifiers);
-                Q_UNUSED(scenePos);
-#endif
                 QCoreApplication::postEvent(widget, event);
             }
         }
     });
 }
 
-QWK::WindowBar *FramelessHelper::windowBar() const { return m_windowBar; }
+void FramelessHelper::initialize() {
+    auto *filter = new EventFilter(QEvent::Polish, qApp);
+    connect(filter, &EventFilter::eventTriggered, filter, [](QObject *object) {
+        if (auto *window = qobject_cast<QWidget *>(object);
+            window && window->isWindow()) {
+            install(window);
+        }
+    });
+    qApp->installEventFilter(filter);
+}
+
+void FramelessHelper::install(QWidget *window) {
+    Q_ASSERT(window);
+    const auto type = window->windowType();
+    if ((type != Qt::Dialog && type != Qt::Window) ||
+        window->windowFlags().testFlag(Qt::FramelessWindowHint) ||
+        window->testAttribute(Qt::WA_DontShowOnScreen) ||
+        qobject_cast<QDockWidget *>(window) ||
+        window->findChild<FramelessHelper *>(Qt::FindDirectChildrenOnly)) {
+        return;
+    }
+    // A parentless control may still be waiting to join a layout.
+    if (type == Qt::Window && !qobject_cast<QMainWindow *>(window) &&
+        (!window->layout() || !window->testAttribute(Qt::WA_WState_Created))) {
+        return;
+    }
+    if (SettingManager::instance().useNativeTitleBar()) {
+        return;
+    }
+
+    auto *helper = new FramelessHelper(window);
+    auto *bar = helper->m_windowBar;
+    bar->setText(window->windowTitle());
+    bar->ensurePolished();
+    const QMargins inset(0, bar->height(), 0, 0);
+    if (auto *progress = qobject_cast<QProgressDialog *>(window)) {
+        // QProgressDialog positions its controls itself, ignoring
+        // contentsRect().
+        for (auto &&label :
+             progress->findChildren<QLabel *>(Qt::FindDirectChildrenOnly)) {
+            if (label != bar) {
+                label->setContentsMargins(label->contentsMargins() + inset);
+            }
+        }
+    } else if (qobject_cast<QAbstractScrollArea *>(window)) {
+        // The scroll area recalculates its frame margins when shown. Reserve
+        // space for both the viewport and its scroll bars in the frame style.
+        window->setStyleSheet(
+            window->styleSheet() +
+            QStringLiteral("\nQAbstractScrollArea:window { margin-top: %1px; }")
+                .arg(inset.top()));
+    } else {
+        window->setContentsMargins(window->contentsMargins() + inset);
+        // Designer forms without a layout use coordinates relative to the
+        // window.
+        if (type == Qt::Dialog && !window->layout()) {
+            for (auto &&child :
+                 window->findChildren<QWidget *>(Qt::FindDirectChildrenOnly)) {
+                if (child != bar && !child->isWindow()) {
+                    child->move(child->x(), child->y() + inset.top());
+                }
+            }
+        }
+    }
+    bar->resize(window->width(), bar->height());
+    bar->raise();
+}
+
+bool FramelessHelper::eventFilter(QObject *object, QEvent *event) {
+    auto *window = static_cast<QWidget *>(object);
+    switch (event->type()) {
+    case QEvent::Resize:
+        m_windowBar->resize(window->width(), m_windowBar->height());
+        break;
+    case QEvent::WindowActivate:
+    case QEvent::WindowDeactivate:
+        m_windowBar->setProperty("bar-active",
+                                 event->type() == QEvent::WindowActivate);
+        window->style()->polish(m_windowBar);
+        break;
+    default:
+        break;
+    }
+    return false;
+}

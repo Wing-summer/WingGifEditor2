@@ -18,19 +18,23 @@
 #include "scaleframecommand.h"
 
 ScaleFrameCommand::ScaleFrameCommand(GifContentModel *model, int w, int h,
-                                     QUndoCommand *parent)
-    : UndoCommand(model, parent), _w(w), _h(h) {}
+                                     bool objects, QUndoCommand *parent)
+    : UndoCommand(model, parent), _w(w), _h(h), _objects(objects) {}
 
 void ScaleFrameCommand::undo() {
     auto gif = model();
-    gif->replaceFrames(_cached.olddata.first, _cached.olddata.second);
+    gif->restoreTransform(_cached, false);
 }
 
 void ScaleFrameCommand::redo() {
     auto gif = model();
     if (_cached.isValid()) {
-        gif->replaceFrames(_cached.newdata.first, _cached.newdata.second);
+        gif->restoreTransform(_cached, true);
     } else {
-        _cached = gif->scaleFrames(_w, _h);
+        _cached = gif->scaleFrames(_w, _h, _objects);
+        if (!_cached.isValid()) {
+            setObsolete(true);
+            return;
+        }
     }
 }

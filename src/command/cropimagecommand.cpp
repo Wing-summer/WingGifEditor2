@@ -24,7 +24,7 @@ CropImageCommand::CropImageCommand(GifContentModel *model, const QRect &rect,
 void CropImageCommand::undo() {
     Q_ASSERT(_cached.isValid());
     auto gif = model();
-    gif->replaceFrames(_cached.olddata.first, _cached.olddata.second);
+    gif->restoreTransform(_cached, false);
     if (auto editor = gif->linkedGifEditor()) {
         editor->fitOpenSize();
     }
@@ -33,9 +33,13 @@ void CropImageCommand::undo() {
 void CropImageCommand::redo() {
     auto gif = model();
     if (_cached.isValid()) {
-        gif->replaceFrames(_cached.newdata.first, _cached.newdata.second);
+        gif->restoreTransform(_cached, true);
     } else {
         _cached = gif->cropFrames(_rect);
+        if (!_cached.isValid()) {
+            setObsolete(true);
+            return;
+        }
     }
     if (auto editor = gif->linkedGifEditor()) {
         editor->fitOpenSize();

@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -18,14 +18,12 @@
 #ifndef CROPGIFDIALOG_H
 #define CROPGIFDIALOG_H
 
-#include "framelessdialogbase.h"
-
 #include <QDialog>
 #include <QLabel>
 #include <QMainWindow>
 #include <QSpinBox>
 
-class CropGifDialog : public FramelessDialogBase {
+class CropGifDialog : public QDialog {
     Q_OBJECT
 public:
     CropGifDialog(QWidget *parent = nullptr);

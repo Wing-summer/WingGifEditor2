@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -18,8 +18,7 @@
 #ifndef GIFSAVEDIALOG_H
 #define GIFSAVEDIALOG_H
 
-#include "framelessdialogbase.h"
-
+#include <QDialog>
 #include <QLineEdit>
 #include <QSpinBox>
 
@@ -28,7 +27,7 @@ struct GifSaveResult {
     QString comment;
 };
 
-class GifSaveDialog : public FramelessDialogBase {
+class GifSaveDialog : public QDialog {
     Q_OBJECT
 public:
     explicit GifSaveDialog(const QString &comment, QWidget *parent = nullptr);

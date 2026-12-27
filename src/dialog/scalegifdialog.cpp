@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -16,7 +16,6 @@
 */
 
 #include "scalegifdialog.h"
-#include "utilities.h"
 
 #include <QButtonGroup>
 #include <QDialogButtonBox>
@@ -25,10 +24,10 @@
 #include <QShortcut>
 #include <QVBoxLayout>
 
-ScaleGIFDialog::ScaleGIFDialog(QSize size, QWidget *parent)
-    : FramelessDialogBase(parent) {
-    auto widget = new QWidget(this);
-    auto layout = new QVBoxLayout(widget);
+#include "utilities.h"
+
+ScaleGIFDialog::ScaleGIFDialog(QSize size, QWidget *parent) : QDialog(parent) {
+    auto layout = new QVBoxLayout(this);
 
     auto group = new QButtonGroup(this);
     group->setExclusive(true);
@@ -71,8 +70,9 @@ ScaleGIFDialog::ScaleGIFDialog(QSize size, QWidget *parent)
     sbwidth->setSuffix(" px");
 
     connect(sbwidth, QOverload<int>::of(&QSpinBox::valueChanged), this, [=] {
-        if (_lockscale)
+        if (_lockscale) {
             sbheight->setValue(sbwidth->value() * _oldheight / _oldwidth);
+        }
     });
 
     layout->addWidget(sbwidth);
@@ -87,8 +87,9 @@ ScaleGIFDialog::ScaleGIFDialog(QSize size, QWidget *parent)
     sbheight->setSuffix(" px");
 
     connect(sbheight, QOverload<int>::of(&QSpinBox::valueChanged), this, [=] {
-        if (_lockscale)
+        if (_lockscale) {
             sbwidth->setValue(sbheight->value() * _oldwidth / _oldheight);
+        }
     });
 
     layout->addWidget(sbheight);
@@ -106,9 +107,9 @@ ScaleGIFDialog::ScaleGIFDialog(QSize size, QWidget *parent)
     // connect(s, &QShortcut::activated, this, &ScaleGIFDialog::on_accept);
 
     layout->addWidget(dbbox);
-    buildUpContent(widget);
+    adjustSize();
 
-    setWindowTitle(tr("ScaleGIFDialog"));
+    setWindowTitle(tr("Scale GIF"));
     setWindowIcon(ICONRES(QStringLiteral("scale")));
 }
 

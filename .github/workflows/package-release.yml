@@ -1,0 +1,154 @@
+name: WingSetup packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version tag to use for a packaging rehearsal
+        required: true
+        default: v1.1.1-rehearsal
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winggif-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WINGSETUP_REF: 3bedf43fe4178ba06e69aebeadb93d07f7b59f77
+  QT_VERSION: '6.12.1'
+  TAG: ${{ inputs.version || github.ref_name }}
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select packaging matrix
+        id: plan
+        env:
+          VALIDATION: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          args=()
+          if [[ "$VALIDATION" == true ]]; then args+=(--validation); fi
+          echo "jobs=$(python packaging/release.py matrix --tag "$TAG" "${args[@]}")" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: matrix
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.jobs) }}
+    env:
+      BUILD_ID: ${{ matrix.id }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Use HTTPS for GitHub submodules
+        shell: bash
+        run: |
+          git config --global url.https://github.com/.insteadOf 'git@github.com:'
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: Wing-summer/WingSetup
+          ref: ${{ env.WINGSETUP_REF }}
+          path: build/WingSetup
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        if: matrix.qt != null
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/install-qt
+        if: matrix.qt != null
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: ${{ matrix.qt }}
+          host: ${{ matrix.qt == 'linux_gcc_arm64' && 'linux_arm64' || matrix.qt == 'win64_msvc2022_arm64' && 'windows_arm64' || '' }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
+      - name: Prepare Windows
+        if: runner.os == 'Windows'
+        run: python build/WingSetup/ci/prepare.py native
+      - name: Prepare Linux
+        if: runner.os == 'Linux' && matrix.system == null
+        run: bash packaging/provision-linux.sh "$TARGET_ARCH" "$BUILD_ID"
+      - name: Prepare macOS
+        if: runner.os == 'macOS'
+        run: brew install ninja makeself
+      - name: Build native packages
+        if: matrix.system == null
+        shell: bash
+        run: |
+          python -m pip install ./build/WingSetup
+          python packaging/release.py package "$BUILD_ID" "$TAG"
+      - name: Validate Linux RISC-V
+        if: matrix.system == 'riscv64'
+        run: bash packaging/riscv64-ci.sh host
+      - name: Build in FreeBSD
+        if: matrix.system == 'freebsd'
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: '14.3'
+          arch: x86_64
+          envs: BUILD_ID TAG GITHUB_SHA
+          prepare: pkg install -y cmake ninja python312 py312-pip qt6-base qt6-svg qt6-tools qt6-translations qt6-wayland patchelf
+          run: |
+            set -e
+            export PATH="/usr/local/lib/qt6/bin:$PATH"
+            python3.12 -m venv build/packaging-env
+            build/packaging-env/bin/python -m pip install ./build/WingSetup
+            build/packaging-env/bin/python packaging/release.py package "$BUILD_ID" "$TAG"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: packages-${{ matrix.id }}
+          path: build/packaging/${{ matrix.id }}/receipt/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        if: matrix.id == 'linux-x86_64'
+        with:
+          name: installation-recipes
+          path: build/packaging/${{ matrix.id }}/recipes/
+          if-no-files-found: error
+
+  draft:
+    needs: package
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: packages-*
+          path: incoming
+      - name: Verify receipts and prepare release assets
+        run: |
+          python packaging/release.py collect incoming attachments "$TAG" "$GITHUB_SHA"
+          python packaging/release.py mirror attachments gitee
+          (cd attachments && sha256sum --check SHA256SUMS.txt)
+          (cd gitee && sha256sum --check SHA256SUMS.txt)
+      - name: Create or resume GitHub draft
+        run: bash packaging/github-draft.sh attachments "$TAG"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: gitee-review-assets
+          path: gitee/
+          if-no-files-found: error

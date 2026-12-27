@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -18,17 +18,23 @@
 #ifndef FRAMELESSHELPER_H
 #define FRAMELESSHELPER_H
 
-#include "widgetframe/windowbar.h"
+#include <QEvent>
 #include <QObject>
+#include <QWidget>
+
+#include "widgetframe/windowbar.h"
 
 class FramelessHelper : public QObject {
     Q_OBJECT
 public:
-    FramelessHelper(QWidget *parent, bool isDialog);
-
-    QWK::WindowBar *windowBar() const;
+    static void initialize();
 
 private:
+    explicit FramelessHelper(QWidget *parent);
+
+private:
+    static void install(QWidget *window);
+    bool eventFilter(QObject *object, QEvent *event) override;
     static void emulateLeaveEvent(QWidget *widget);
 
 private:

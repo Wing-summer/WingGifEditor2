@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
  <class>AboutSoftwareDialog</class>
- <widget class="QWidget" name="AboutSoftwareDialog">
+ <widget class="QDialog" name="AboutSoftwareDialog">
   <property name="geometry">
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>350</width>
-    <height>150</height>
+    <width>353</width>
+    <height>168</height>
    </rect>
   </property>
   <property name="windowTitle">
@@ -48,6 +48,12 @@
          <verstretch>0</verstretch>
         </sizepolicy>
        </property>
+       <property name="minimumSize">
+        <size>
+         <width>80</width>
+         <height>80</height>
+        </size>
+       </property>
        <property name="maximumSize">
         <size>
          <width>80</width>
@@ -58,7 +64,7 @@
         <string/>
        </property>
        <property name="pixmap">
-        <pixmap resource="../../resources.qrc">:/com.wingsummer.winggif/images/icon.png</pixmap>
+        <pixmap resource="../../resources.qrc">:/com.wingsummer.winggif/images/icon.svg</pixmap>
        </property>
        <property name="scaledContents">
         <bool>true</bool>
@@ -108,7 +114,7 @@
    <item>
     <widget class="QLabel" name="label_4">
      <property name="text">
-      <string>A lightweight and powerful Gif Editor</string>
+      <string>A lightweight and powerful GIF editor</string>
      </property>
      <property name="alignment">
       <set>Qt::AlignmentFlag::AlignCenter</set>

@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -18,41 +18,48 @@
 #ifndef NEWDIALOG_H
 #define NEWDIALOG_H
 
-#include "control/aspectratiopixmaplabel.h"
-#include "framelessdialogbase.h"
+#include <memory>
 
-#include <QFileSystemWatcher>
-#include <QHBoxLayout>
-#include <QListWidget>
-#include <QMainWindow>
-#include <QSpinBox>
-#include <QVBoxLayout>
+#include <QImage>
+#include <QSize>
+#include <QString>
+#include <QStringList>
+#include <QWidget>
 
-class NewDialog : public FramelessDialogBase {
+namespace Ui {
+class NewDialog;
+}
+
+class NewDialog final : public QWidget {
     Q_OBJECT
+
 public:
-    NewDialog(QWidget *parent = nullptr);
+    explicit NewDialog(QWidget *parent = nullptr);
+    ~NewDialog() override;
 
-    QStringList getFilenames();
+    QStringList filenames() const;
+    QSize canvasSize() const;
+    int frameDelay() const;
+    Qt::AspectRatioMode fitMode() const;
+    bool canCreate() const;
+    QString createLabel() const;
 
-    QSize getGifFrameSize();
+signals:
+    void draftChanged();
 
 private:
-    void on_accept();
-    void on_reject();
-
-protected:
-    void closeEvent(QCloseEvent *event) override;
+    bool importsImages() const;
+    QSize firstImageSize() const;
+    void addImages(const QStringList &files);
+    void updateDraft();
+    void updatePreview();
 
 private:
-    QFileSystemWatcher *_watcher;
-    QStringList filenames;
-
-    QListWidget *imgslist;
-    AspectRatioPixmapLabel *imgview;
-
-    QSpinBox *sbimgWidth;
-    QSpinBox *sbimgHeight;
+    std::unique_ptr<Ui::NewDialog> _ui;
+    QString _previewPath;
+    QImage _previewSource;
+    QSize _blankSize{640, 480};
+    QSize _customImageSize;
 };
 
 #endif // NEWDIALOG_H

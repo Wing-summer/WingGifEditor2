@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -16,250 +16,361 @@
 */
 
 #include "newdialog.h"
-#include "class/wingfiledialog.h"
-#include "control/toast.h"
-#include "define.h"
-#include "utilities.h"
+#include "ui_newdialog.h"
 
-#include <QButtonGroup>
-#include <QDialogButtonBox>
-#include <QPushButton>
-#include <QShortcut>
-#include <QWidget>
-
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QImageReader>
+#include <QItemSelectionModel>
+#include <QLabel>
+#include <QListWidget>
+#include <QLocale>
+#include <QPainter>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QTabBar>
+#include <QToolButton>
 
-NewDialog::NewDialog(QWidget *parent) : FramelessDialogBase(parent) {
-    auto widget = new QWidget(this);
-    auto layout = new QVBoxLayout(widget);
+#include "class/file/giffile.h"
+#include "class/settings/settingmanager.h"
+#include "control/common/imagesequencelist.h"
+#include "define.h"
+#include "framefitdialog.h"
 
-    static auto nopic =
-        QPixmap(QLatin1String(":/com.wingsummer.winggif/images/nopic.jpeg"));
+namespace {
+constexpr int PathRole = Qt::UserRole;
+constexpr int ImageSizeRole = Qt::UserRole + 1;
+const QSize DefaultCanvasSize(640, 480);
+const QSize RowThumbnailLimit(96, 72);
+const QSize PreviewLimit(512, 340);
 
-    _watcher = new QFileSystemWatcher(this);
-    connect(_watcher, &QFileSystemWatcher::fileChanged, this,
-            [this](const QString &filename) {
-                auto idx = filenames.indexOf(filename);
-                if (idx >= 0) {
-                    auto item = imgslist->takeItem(idx);
-                    if (item) {
-                        delete item;
-                    }
-                    filenames.remove(idx);
-                    _watcher->removePath(filename);
-                }
-            });
+QSize previewSize(const QSize &size) {
+    return size.scaled(PreviewLimit, Qt::KeepAspectRatio)
+        .expandedTo(QSize(1, 1));
+}
 
-    auto btnBox = new QWidget(this);
-    auto buttonLayout = new QHBoxLayout(btnBox);
-    buttonLayout->setSpacing(0);
-
-    auto b = new QPushButton(tr("Add"), this);
-    connect(b, &QPushButton::clicked, this, [=] {
-        auto files = WingFileDialog::getOpenFileNames(
-            this, qAppName(), {},
-            tr("Images (*.png *.jpg *.jpeg *.bmp *.tiff *.webp)"));
-        for (auto &item : files) {
-            QImage img;
-            if (img.load(item)) {
-                filenames << item;
-                _watcher->addPath(item);
-                QFileInfo finfo(item);
-                auto p = new QListWidgetItem(ICONRES("picture"),
-                                             finfo.fileName(), imgslist);
-                p->setToolTip(item);
-                p->setData(Qt::UserRole, item);
-            }
+QImage onCheckerboard(const QImage &image) {
+    QImage result(image.size(), QImage::Format_RGB32);
+    if (result.isNull()) {
+        return result;
+    }
+    result.fill(QColor(218, 218, 218));
+    QPainter painter(&result);
+    constexpr int tile = 14;
+    for (int y = 0; y < result.height(); y += tile) {
+        for (int x = (y / tile % 2) * tile; x < result.width(); x += tile * 2) {
+            painter.fillRect(x, y, tile, tile, QColor(172, 172, 172));
         }
-        if (imgslist->currentRow() < 0) {
-            imgslist->setCurrentRow(0);
-        }
+    }
+    painter.drawImage(0, 0, image);
+    return result;
+}
+} // namespace
+
+NewDialog::NewDialog(QWidget *parent)
+    : QWidget(parent), _ui(std::make_unique<Ui::NewDialog>()) {
+    _ui->setupUi(this);
+    setObjectName(QStringLiteral("actionNewPage"));
+    _ui->actionNewSource->addTab(tr("Blank canvas"));
+    _ui->actionNewSource->addTab(tr("Image sequence"));
+    _ui->actionNewPreset->addItem(tr("Custom"));
+    for (const auto &size :
+         {QSize(640, 480), QSize(480, 480), QSize(1280, 720)}) {
+        _ui->actionNewPreset->addItem(
+            QStringLiteral("%1 × %2").arg(size.width()).arg(size.height()),
+            size);
+    }
+    _ui->actionNewWidth->setRange(1, FRAME_MAX_SIZE);
+    _ui->actionNewHeight->setRange(1, FRAME_MAX_SIZE);
+    _ui->actionNewDelay->setRange(GifFile::delayLimitMin(),
+                                  GifFile::delayLimitMax());
+    _ui->actionNewDelay->setValue(FRAME_DEFAULT_DELAY);
+    _ui->actionNewFit->addItem(tr("Fit and pad"), Qt::KeepAspectRatio);
+    _ui->actionNewFit->addItem(tr("Fill and crop"),
+                               Qt::KeepAspectRatioByExpanding);
+    _ui->actionNewFit->addItem(tr("Stretch"), Qt::IgnoreAspectRatio);
+    auto titleFont = _ui->previewTitle->font();
+    titleFont.setBold(true);
+    _ui->previewTitle->setFont(titleFont);
+
+    connect(_ui->actionNewAddImages, &QPushButton::clicked, this, [this] {
+        const auto images = _ui->actionNewImages;
+        const auto dir = images->count()
+                             ? QFileInfo(images->item(images->count() - 1)
+                                             ->data(PathRole)
+                                             .toString())
+                                   .absolutePath()
+                             : QString{};
+        addImages(QFileDialog::getOpenFileNames(
+            this, tr("Add images..."), dir,
+            tr("Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp)"),
+            nullptr, SettingManager::instance().fileDialogOptions()));
     });
-    buttonLayout->addWidget(b);
-
-    b = new QPushButton(tr("Remove"), this);
-    connect(b, &QPushButton::clicked, this, [=] {
-        auto indices = imgslist->selectionModel()->selectedRows();
-        QList<int> ins;
-        for (auto i : std::as_const(indices)) {
-            ins.append(i.row());
+    connect(_ui->actionNewRemoveImages, &QPushButton::clicked, this, [this] {
+        for (auto &&item : _ui->actionNewImages->selectedItems()) {
+            delete item;
         }
-        std::sort(ins.begin(), ins.end(), std::greater<int>());
-        for (auto i : ins) {
-            auto p = imgslist->item(i);
-            imgslist->removeItemWidget(p);
-            _watcher->removePath(filenames.at(i));
-            delete p;
-            filenames.removeAt(i);
-        }
+        _ui->importNotice->clear();
+        updateDraft();
     });
-    buttonLayout->addWidget(b);
-
-    b = new QPushButton(tr("Clear"), this);
-    connect(b, &QPushButton::clicked, this, [=] {
-        imgslist->clear();
-        _watcher->removePaths(filenames);
-        filenames.clear();
-    });
-    buttonLayout->addWidget(b);
-
-    b = new QPushButton(tr("MoveUp"), this);
-    connect(b, &QPushButton::clicked, this, [=] {
-        auto si = imgslist->selectionModel()->selectedRows();
-        auto len = si.count();
-        QVector<int> indices(len);
-        auto i = 0;
-        for (auto &item : si) {
-            indices[i] = item.row();
-        }
-        std::sort(indices.begin(), indices.end());
-        if (indices[0] == 0) {
-            for (i = 1; i < len; i++) {
-                if (indices[i] != i)
-                    break;
-            }
-        }
-
-        for (; i < len; i++) {
-            auto p = imgslist->takeItem(i);
-            imgslist->insertItem(i - 1, p);
-            filenames.move(i, i - 1);
-        }
-    });
-    buttonLayout->addWidget(b);
-
-    b = new QPushButton(tr("MoveDown"), this);
-    connect(b, &QPushButton::clicked, this, [=] {
-        auto si = imgslist->selectionModel()->selectedRows();
-        auto len = si.count();
-        QVector<int> indices(len);
-        auto i = 0;
-        for (auto &item : si) {
-            indices[i] = item.row();
-        }
-        std::sort(indices.begin(), indices.end(), std::greater<int>());
-        if (indices[0] == len - 1) {
-            for (i = 1; i < len; i++) {
-                if (indices[i] != len - 1 - i)
-                    break;
-            }
-        }
-        for (; i < len; i++) {
-            auto p = imgslist->takeItem(i);
-            imgslist->insertItem(i + 1, p);
-            filenames.move(i, i + 1);
-        }
-    });
-    buttonLayout->addWidget(b);
-
-    layout->addWidget(btnBox);
-    layout->addSpacing(10);
-
-    auto w = new QWidget(this);
-    auto hbox = new QHBoxLayout(w);
-    imgslist = new QListWidget(this);
-    imgslist->setMinimumWidth(280);
-    hbox->addWidget(imgslist);
-    auto vbox = new QVBoxLayout(w);
-    hbox->addLayout(vbox);
-    imgview = new AspectRatioPixmapLabel(this);
-    imgview->setFixedSize(220, 220);
-    imgview->setScaledContents(true);
-    imgview->setPixmap(nopic);
-    vbox->addWidget(imgview, 0, Qt::AlignCenter);
-    vbox->addSpacing(5);
-
-    auto slayout = new QHBoxLayout;
-    slayout->addWidget(new QLabel(tr("Size"), this));
-    sbimgWidth = new QSpinBox(this);
-    sbimgWidth->setRange(10, FRAME_MAX_SIZE);
-    sbimgWidth->setValue(100);
-    sbimgWidth->setEnabled(false);
-    slayout->addWidget(sbimgWidth, 1);
-    slayout->addWidget(new QLabel(QLatin1String("x"), this));
-    sbimgHeight = new QSpinBox(this);
-    sbimgHeight->setRange(10, FRAME_MAX_SIZE);
-    sbimgHeight->setValue(100);
-    sbimgHeight->setEnabled(false);
-    slayout->addWidget(sbimgHeight, 1);
-    slayout->addWidget(new QLabel(QLatin1String("px"), this));
-    vbox->addLayout(slayout);
-    auto btnReset = new QPushButton(this);
-    btnReset->setEnabled(false);
-    btnReset->setText(tr("DefaultSize"));
-    connect(btnReset, &QPushButton::clicked, this, [this]() {
-        if (filenames.isEmpty()) {
+    const auto updateListButtons = [this] {
+        const auto images = _ui->actionNewImages;
+        const auto selected = images->selectedItems();
+        const auto row =
+            selected.size() == 1 ? images->row(selected.first()) : -1;
+        _ui->actionNewRemoveImages->setEnabled(!selected.isEmpty());
+        _ui->actionNewMoveUp->setEnabled(row > 0);
+        _ui->actionNewMoveDown->setEnabled(row >= 0 &&
+                                           row < images->count() - 1);
+    };
+    const auto moveSelected = [this, updateListButtons](int delta) {
+        const auto images = _ui->actionNewImages;
+        const auto selected = images->selectedItems();
+        if (selected.size() != 1) {
             return;
         }
-        QImageReader reader(filenames.first());
-        auto size = reader.size();
-        sbimgWidth->setValue(size.width());
-        sbimgHeight->setValue(size.height());
-    });
-    // size widgets
+        const auto row = images->row(selected.first());
+        const auto target = row + delta;
+        if (target < 0 || target >= images->count()) {
+            return;
+        }
+        images->insertItem(target, images->takeItem(row));
+        images->setCurrentRow(target, QItemSelectionModel::ClearAndSelect);
+        updateDraft();
+        updateListButtons();
+    };
+    connect(_ui->actionNewMoveUp, &QToolButton::clicked, this,
+            [moveSelected] { moveSelected(-1); });
+    connect(_ui->actionNewMoveDown, &QToolButton::clicked, this,
+            [moveSelected] { moveSelected(1); });
+    connect(_ui->actionNewImages, &QListWidget::itemSelectionChanged, this,
+            updateListButtons);
+    connect(_ui->actionNewImages, &QListWidget::currentItemChanged, this,
+            [this] { updatePreview(); });
+    connect(_ui->actionNewImages, &ImageSequenceList::filesDropped, this,
+            &NewDialog::addImages);
+    connect(_ui->actionNewImages, &ImageSequenceList::reordered, this,
+            &NewDialog::updateDraft);
+    connect(this, &NewDialog::draftChanged, this, updateListButtons);
 
-    layout->addWidget(w);
-    layout->addSpacing(20);
-    auto dbbox = new QDialogButtonBox(
-        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    connect(dbbox, &QDialogButtonBox::accepted, this, &NewDialog::on_accept);
-    connect(dbbox, &QDialogButtonBox::rejected, this, &NewDialog::on_reject);
-    auto key = QKeySequence(Qt::Key_Return);
-    auto s = new QShortcut(key, this);
-    connect(s, &QShortcut::activated, this, &NewDialog::on_accept);
-    layout->addWidget(dbbox);
-
-    connect(imgslist, &QListWidget::currentItemChanged, this,
-            [=](QListWidgetItem *current, QListWidgetItem *previous) {
-                if (current) {
-                    auto p = QPixmap(current->data(Qt::UserRole).toString());
-                    imgview->setPixmap(p);
-                } else {
-                    imgview->setPixmap(nopic);
+    connect(_ui->actionNewSource, &QTabBar::currentChanged, this,
+            &NewDialog::updateDraft);
+    connect(_ui->actionNewUseFirstSize, &QCheckBox::toggled, this,
+            [this](bool checked) {
+                if (!checked && !_customImageSize.isValid() &&
+                    firstImageSize().isValid()) {
+                    _customImageSize = firstImageSize().boundedTo(
+                        QSize(FRAME_MAX_SIZE, FRAME_MAX_SIZE));
                 }
-                if (previous == nullptr && current) {
-                    QImageReader reader(filenames.first());
-                    auto size = reader.size();
-                    sbimgWidth->setValue(size.width());
-                    sbimgHeight->setValue(size.height());
-                    sbimgWidth->setEnabled(true);
-                    sbimgHeight->setEnabled(true);
-                    btnReset->setEnabled(true);
-                } else if (previous && current == nullptr) {
-                    sbimgWidth->setValue(100);
-                    sbimgWidth->setEnabled(false);
-                    sbimgHeight->setValue(100);
-                    sbimgHeight->setEnabled(false);
-                    btnReset->setEnabled(false);
-                }
+                updateDraft();
             });
-
-    buildUpContent(widget);
-
-    setWindowTitle(tr("New"));
-    setWindowIcon(ICONRES("new"));
+    connect(_ui->actionNewPreset, &QComboBox::activated, this, [this] {
+        const auto size = _ui->actionNewPreset->currentData().toSize();
+        if (!size.isValid()) {
+            _ui->actionNewWidth->setFocus();
+            _ui->actionNewWidth->selectAll();
+            return;
+        }
+        _blankSize = size;
+        updateDraft();
+    });
+    const auto dimensionsChanged = [this] {
+        (importsImages() ? _customImageSize : _blankSize) =
+            QSize(_ui->actionNewWidth->value(), _ui->actionNewHeight->value());
+        updateDraft();
+    };
+    connect(_ui->actionNewWidth, &QSpinBox::valueChanged, this,
+            dimensionsChanged);
+    connect(_ui->actionNewHeight, &QSpinBox::valueChanged, this,
+            dimensionsChanged);
+    connect(_ui->actionNewDelay, &QSpinBox::valueChanged, this,
+            &NewDialog::updateDraft);
+    connect(_ui->actionNewDelay, &QSpinBox::editingFinished, this,
+            [this] { _ui->actionNewDelay->setValue(frameDelay()); });
+    connect(_ui->actionNewFit, &QComboBox::currentIndexChanged, this,
+            &NewDialog::updatePreview);
+    updateDraft();
 }
 
-QStringList NewDialog::getFilenames() { return filenames; }
+NewDialog::~NewDialog() = default;
 
-QSize NewDialog::getGifFrameSize() {
-    if (filenames.isEmpty()) {
-        return {};
+bool NewDialog::importsImages() const {
+    return _ui->actionNewSource->currentIndex() == 1;
+}
+
+QStringList NewDialog::filenames() const {
+    QStringList paths;
+    if (importsImages()) {
+        const auto images = _ui->actionNewImages;
+        paths.reserve(images->count());
+        for (int i = 0; i < images->count(); ++i) {
+            paths.append(images->item(i)->data(PathRole).toString());
+        }
     }
-    return QSize(sbimgWidth->value(), sbimgHeight->value());
+    return paths;
 }
 
-void NewDialog::on_accept() {
-    if (filenames.count()) {
-        done(1);
+QSize NewDialog::firstImageSize() const {
+    const auto images = _ui->actionNewImages;
+    return images->count() ? images->item(0)->data(ImageSizeRole).toSize()
+                           : QSize{};
+}
+
+QSize NewDialog::canvasSize() const {
+    if (!importsImages()) {
+        return _blankSize;
+    }
+    const auto first = firstImageSize();
+    if (_ui->actionNewUseFirstSize->isChecked() && first.isValid()) {
+        return first;
+    }
+    return _customImageSize.isValid() ? _customImageSize : DefaultCanvasSize;
+}
+
+int NewDialog::frameDelay() const {
+    return (_ui->actionNewDelay->value() + 5) / 10 * 10;
+}
+
+Qt::AspectRatioMode NewDialog::fitMode() const {
+    return Qt::AspectRatioMode(_ui->actionNewFit->currentData().toInt());
+}
+
+bool NewDialog::canCreate() const {
+    return (!importsImages() || _ui->actionNewImages->count() > 0) &&
+           isSupportedGifCanvas(canvasSize());
+}
+
+QString NewDialog::createLabel() const {
+    return importsImages() ? tr("Create GIF") : tr("Create blank GIF");
+}
+
+void NewDialog::addImages(const QStringList &files) {
+    if (files.isEmpty()) {
         return;
     }
-    Toast::toast(this, NAMEICONRES("new"), tr("NoImageFile"));
+    int unreadable = 0;
+    const auto images = _ui->actionNewImages;
+    const QSignalBlocker blocker(images);
+    for (const auto &path : files) {
+        if (images->count() >= FRAME_COUNT_LIMIT) {
+            break;
+        }
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        const auto image = reader.read();
+        if (image.isNull()) {
+            ++unreadable;
+            continue;
+        }
+        const auto thumbnail = image.scaled(
+            RowThumbnailLimit, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        const QFileInfo file(path);
+        auto item = new QListWidgetItem(QIcon(QPixmap::fromImage(thumbnail)),
+                                        file.fileName(), images);
+        item->setData(PathRole, file.absoluteFilePath());
+        item->setData(ImageSizeRole, image.size());
+        item->setToolTip(QDir::toNativeSeparators(file.absoluteFilePath()));
+    }
+    if (images->count() && !images->currentItem()) {
+        images->setCurrentRow(0);
+    }
+    QStringList notices;
+    if (unreadable) {
+        notices << tr("Unreadable images: %n.", nullptr, unreadable);
+    }
+    if (images->count() == FRAME_COUNT_LIMIT) {
+        notices << tr("The %1-frame limit has been reached.")
+                       .arg(FRAME_COUNT_LIMIT);
+    }
+    _ui->importNotice->setText(notices.join(QLatin1Char('\n')));
+    _previewPath.clear();
+    updateDraft();
 }
 
-void NewDialog::on_reject() { done(0); }
+void NewDialog::updateDraft() {
+    const auto import = importsImages();
+    _ui->imports->setVisible(import);
+    _ui->importNotice->setVisible(!_ui->importNotice->text().isEmpty());
+    _ui->settings->setRowVisible(_ui->actionNewPreset, !import);
+    _ui->settings->setRowVisible(_ui->actionNewUseFirstSize, import);
+    const auto canvas = canvasSize();
+    {
+        const QSignalBlocker preset(_ui->actionNewPreset),
+            width(_ui->actionNewWidth), height(_ui->actionNewHeight);
+        if (!import) {
+            _ui->actionNewPreset->setCurrentIndex(
+                qMax(0, _ui->actionNewPreset->findData(canvas)));
+        }
+        _ui->actionNewWidth->setValue(canvas.width());
+        _ui->actionNewHeight->setValue(canvas.height());
+        const auto editable =
+            !import || !_ui->actionNewUseFirstSize->isChecked();
+        _ui->actionNewWidth->setEnabled(editable);
+        _ui->actionNewHeight->setEnabled(editable);
+    }
+    bool needsFit = false;
+    const auto images = _ui->actionNewImages;
+    for (int i = 0; import && i < images->count(); ++i) {
+        auto item = images->item(i);
+        item->setText(QStringLiteral("%1. %2").arg(i + 1).arg(
+            QFileInfo(item->data(PathRole).toString()).fileName()));
+        needsFit |= item->data(ImageSizeRole).toSize() != canvas;
+    }
+    _ui->settings->setRowVisible(_ui->actionNewFit, needsFit);
+    QString validation;
+    if (import && !images->count()) {
+        validation = tr("Add at least one image to create the GIF.");
+    } else if (!isSupportedGifCanvas(canvasSize())) {
+        validation = tr("This canvas is too large. Choose smaller dimensions.");
+    }
+    _ui->actionNewValidation->setText(validation);
+    _ui->actionNewValidation->setVisible(!validation.isEmpty());
+    const auto count = import ? images->count() : 1;
+    const auto seconds =
+        QLocale().toString(count * qint64(frameDelay()) / 1000.0, 'f', 2);
+    _ui->actionNewSummary->setText(
+        tr("Frames: %n · %1 × %2 px · %3 s", nullptr, count)
+            .arg(canvas.width())
+            .arg(canvas.height())
+            .arg(seconds));
+    _ui->actionNewSummary->setVisible(count > 0);
+    updatePreview();
+    emit draftChanged();
+}
 
-void NewDialog::closeEvent(QCloseEvent *event) {
-    Q_UNUSED(event)
-    done(0);
+void NewDialog::updatePreview() {
+    QImage output;
+    if (canCreate()) {
+        const auto size = previewSize(canvasSize());
+        if (importsImages()) {
+            const auto images = _ui->actionNewImages;
+            const auto item =
+                images->currentItem() ? images->currentItem() : images->item(0);
+            const auto path = item->data(PathRole).toString();
+            if (_previewPath != path) {
+                _previewPath = path;
+                QImageReader reader(path);
+                reader.setAutoTransform(true);
+                const auto image = reader.read();
+                _previewSource = image.isNull()
+                                     ? QImage{}
+                                     : image.scaled(previewSize(image.size()),
+                                                    Qt::IgnoreAspectRatio,
+                                                    Qt::SmoothTransformation);
+            }
+            if (!_previewSource.isNull()) {
+                output = onCheckerboard(
+                    FrameFitDialog::fitImage(_previewSource, size, fitMode()));
+            }
+        } else {
+            output = QImage(size, QImage::Format_RGB32);
+            output.fill(Qt::white);
+        }
+    }
+    _ui->actionNewPreview->setPixmap(QPixmap::fromImage(output));
+    _ui->actionNewPreview->setVisible(!output.isNull());
 }

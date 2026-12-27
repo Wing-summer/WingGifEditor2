@@ -36,7 +36,20 @@ InsertFrameCommand::InsertFrameCommand(
     const QVector<QSharedPointer<GifFrame>> &data, QUndoCommand *parent)
     : UndoCommand(model, parent), _oldindex(index), _data(data) {}
 
+void InsertFrameCommand::setLayers(const GifLayers &layers) {
+    if (layers.isEmpty()) {
+        return;
+    }
+    _other = model()->layers() + layers;
+    for (const auto &layer : layers) {
+        _affected.unite(layer.frames);
+    }
+}
+
 void InsertFrameCommand::undo() {
+    if (!_affected.isEmpty()) {
+        model()->swapLayers(_other, _affected);
+    }
     auto gif = model();
     gif->removeFrames(_oldindex, _data.size());
     if (auto lv = gif->linkedListView()) {
@@ -52,6 +65,9 @@ void InsertFrameCommand::undo() {
 void InsertFrameCommand::redo() {
     auto gif = model();
     gif->insertFrames(_oldindex, _data);
+    if (!_affected.isEmpty()) {
+        gif->swapLayers(_other, _affected);
+    }
     if (auto lv = gif->linkedListView()) {
         lv->clearSelection();
         if (gif->frameCount() > 0) {

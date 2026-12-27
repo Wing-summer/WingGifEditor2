@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -26,6 +26,7 @@ class EventFilter : public QObject {
 public:
     EventFilter(QEvent::Type eventType, QObject *parent = nullptr)
         : QObject(parent), m_event(eventType) {}
+
     virtual ~EventFilter() override {}
 
 signals:

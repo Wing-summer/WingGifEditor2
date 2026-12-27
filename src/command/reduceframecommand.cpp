@@ -24,6 +24,12 @@ ReduceFrameCommand::ReduceFrameCommand(GifContentModel *model, qsizetype begin,
     _cache = model->reduceFrameDryRun(begin, end, step);
 }
 
-void ReduceFrameCommand::undo() { model()->undoReduceFrame(_cache); }
+void ReduceFrameCommand::undo() {
+    model()->undoReduceFrame(_cache);
+    model()->swapLayers(_layers, {});
+}
 
-void ReduceFrameCommand::redo() { model()->applyReduceFrame(_cache); }
+void ReduceFrameCommand::redo() {
+    model()->applyReduceFrame(_cache);
+    _layers = model()->pruneLayers();
+}

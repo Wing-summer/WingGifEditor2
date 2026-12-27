@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -21,14 +21,14 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QVBoxLayout>
 
 GifSaveDialog::GifSaveDialog(const QString &comment, QWidget *parent)
-    : FramelessDialogBase(parent) {
-    auto widget = new QWidget(this);
-    auto layout = new QVBoxLayout(widget);
+    : QDialog(parent) {
+    auto layout = new QVBoxLayout(this);
 
-    auto clayout = new QFormLayout(widget);
+    auto clayout = new QFormLayout;
     clayout->setSpacing(5);
 
     _loop = new QSpinBox(this);
@@ -54,7 +54,8 @@ GifSaveDialog::GifSaveDialog(const QString &comment, QWidget *parent)
     }
 
     layout->addLayout(clayout);
-    layout->addWidget(new QLabel(tr("ZeroIsLoop"), this));
+    layout->addWidget(
+        new QLabel(tr("A loop value of 0 means infinite playback"), this));
     layout->addSpacing(20);
 
     auto dbbox = new QDialogButtonBox(
@@ -66,8 +67,8 @@ GifSaveDialog::GifSaveDialog(const QString &comment, QWidget *parent)
 
     layout->addWidget(dbbox);
 
-    buildUpContent(widget);
-    setWindowTitle(tr("GifSave"));
+    adjustSize();
+    setWindowTitle(tr("Save GIF"));
 }
 
 GifSaveDialog::~GifSaveDialog() {}

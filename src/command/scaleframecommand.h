@@ -23,6 +23,7 @@
 class ScaleFrameCommand : public UndoCommand {
 public:
     explicit ScaleFrameCommand(GifContentModel *model, int w, int h,
+                               bool objects = true,
                                QUndoCommand *parent = nullptr);
 
     void undo() override;
@@ -30,6 +31,7 @@ public:
 
 private:
     int _w, _h;
+    bool _objects;
     GifContentModel::Result _cached;
 };
 

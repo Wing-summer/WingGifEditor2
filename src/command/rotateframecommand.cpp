@@ -23,7 +23,7 @@ RotateFrameCommand::RotateFrameCommand(GifContentModel *model, bool isclockwise,
 
 void RotateFrameCommand::undo() {
     auto gif = model();
-    gif->replaceFrames(_cached.olddata.first, _cached.olddata.second);
+    gif->restoreTransform(_cached, false);
     if (auto editor = gif->linkedGifEditor()) {
         editor->fitOpenSize();
     }
@@ -32,9 +32,13 @@ void RotateFrameCommand::undo() {
 void RotateFrameCommand::redo() {
     auto gif = model();
     if (_cached.isValid()) {
-        gif->replaceFrames(_cached.newdata.first, _cached.newdata.second);
+        gif->restoreTransform(_cached, true);
     } else {
         _cached = gif->rotateFrames(clockwise);
+        if (!_cached.isValid()) {
+            setObsolete(true);
+            return;
+        }
     }
     if (auto editor = gif->linkedGifEditor()) {
         editor->fitOpenSize();

@@ -18,9 +18,9 @@
 #ifndef INSERTFRAMECOMMAND_H
 #define INSERTFRAMECOMMAND_H
 
-#include "undocommand.h"
-
 #include <functional>
+
+#include "undocommand.h"
 
 class InsertFrameCommand : public UndoCommand {
 public:
@@ -34,10 +34,13 @@ public:
                                 QUndoCommand *parent = nullptr);
 
 public:
+    void setLayers(const GifLayers &layers);
     void undo() override;
     void redo() override;
 
 protected:
+    GifLayers _other;
+    FrameIds _affected;
     int _oldindex;
     QVector<QSharedPointer<GifFrame>> _data;
 };

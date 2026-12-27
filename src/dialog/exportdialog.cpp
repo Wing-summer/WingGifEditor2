@@ -17,11 +17,9 @@
 
 #include "exportdialog.h"
 
-#include "class/wingfiledialog.h"
-#include "utilities.h"
-
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -29,11 +27,12 @@
 #include <QStandardPaths>
 #include <QVBoxLayout>
 
-ExportDialog::ExportDialog(bool isGlobal, QWidget *parent)
-    : FramelessDialogBase(parent) {
-    auto widget = new QWidget(this);
-    auto layout = new QVBoxLayout(widget);
-    layout->addWidget(new QLabel(tr("ChooseFolder"), this));
+#include "class/settings/settingmanager.h"
+#include "utilities.h"
+
+ExportDialog::ExportDialog(bool isGlobal, QWidget *parent) : QDialog(parent) {
+    auto layout = new QVBoxLayout(this);
+    layout->addWidget(new QLabel(tr("Choose Folder"), this));
     layout->addSpacing(3);
 
     auto hlayout = new QHBoxLayout;
@@ -53,7 +52,10 @@ ExportDialog::ExportDialog(bool isGlobal, QWidget *parent)
     btn->setMinimumWidth(25);
     btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     connect(btn, &QPushButton::clicked, this, [this]() {
-        auto path = WingFileDialog::getExistingDirectory();
+        auto path = QFileDialog::getExistingDirectory(
+            this, tr("Choose Folder"), folder->text(),
+            SettingManager::instance().fileDialogOptions(
+                QFileDialog::ShowDirsOnly));
         if (!path.isEmpty()) {
             folder->setText(path);
         }
@@ -122,7 +124,7 @@ ExportDialog::ExportDialog(bool isGlobal, QWidget *parent)
     connect(s, &QShortcut::activated, this, &ExportDialog::on_accept);
     layout->addWidget(dbbox);
 
-    buildUpContent(widget);
+    adjustSize();
     setWindowTitle(tr("Export") +
                    (isGlobal ? tr("(Global)") : tr("(Selected)")));
     setWindowIcon(ICONRES(QStringLiteral("export")));

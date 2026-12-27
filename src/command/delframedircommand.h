@@ -36,6 +36,7 @@ private:
     int _oldindex;
     DelDirection _olddir;
     QVector<QSharedPointer<GifFrame>> _data;
+    GifLayers _layers;
 };
 
 #endif // DELFRAMEDIRCOMMAND_H

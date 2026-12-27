@@ -49,6 +49,12 @@
 6. 无论以任何为目的，如未获得我作者的授权，不得修改任意程序内指向的网络链接和软件关于信息，比如赞助和关于软件部分的内容等。
 7. 不得在安装程序内插入任何含有商业推广的内容，并且严格遵守第二条内容。
 
+### 构建与打包
+
+使用 CMake、Ninja 和 Qt 6.12.1 构建。开启 `WINGGIF_BUILD_TESTS` 后可用 `ctest --test-dir build --output-on-failure` 运行 GIF 回读测试。
+
+版本标签触发 [WingSetup 打包工作流](.github/workflows/package-release.yml)。支持手动运行工作流验证打包矩阵。GitHub 草稿收齐发布包和校验清单，Gitee 附件作为单独的工作流产物提供审核。
+
 ### 协议
 
 &emsp;&emsp;本软件仓库遵循`AGPL-3.0`协议，不得将本软件用于协议之外的用途。

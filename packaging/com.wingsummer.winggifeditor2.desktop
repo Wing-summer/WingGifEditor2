@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=WingGifEditor2
+Name[zh_CN]=羽云 GIF 编辑器2
+Name[zh_TW]=羽雲 GIF 編輯器2
+Comment=Create and edit animated GIFs
+Comment[zh_CN]=新建和编辑 GIF 动画
+Exec=WingGifEditor2 %f
+Icon=com.wingsummer.winggifeditor2
+Categories=Graphics;2DGraphics;
+MimeType=image/gif;
+Terminal=false
+StartupWMClass=WingGifEditor2

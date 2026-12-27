@@ -35,6 +35,7 @@ void DelFrameDirCommand::undo() {
         break;
     }
 
+    gif->swapLayers(_layers, {});
     if (auto lv = gif->linkedListView()) {
         lv->clearSelection();
         lv->setCurrentIndex(gif->index(_oldindex));
@@ -53,6 +54,7 @@ void DelFrameDirCommand::redo() {
         break;
     }
 
+    _layers = gif->pruneLayers();
     if (auto lv = gif->linkedListView()) {
         lv->clearSelection();
 

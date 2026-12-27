@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -18,8 +18,7 @@
 #ifndef CREATEREVERSEDIALOG_H
 #define CREATEREVERSEDIALOG_H
 
-#include "framelessdialogbase.h"
-
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QMainWindow>
@@ -30,7 +29,7 @@ struct ReverseResult {
     int end = -1;
 };
 
-class CreateReverseDialog : public FramelessDialogBase {
+class CreateReverseDialog : public QDialog {
     Q_OBJECT
 public:
     CreateReverseDialog(int max, QWidget *parent = nullptr);

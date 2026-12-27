@@ -9,13 +9,13 @@
  */
 
 #include "ribbontabcontent.h"
-#include "ribbonbuttongroup.h"
 #include "ui_ribbontabcontent.h"
-
-#include "../src/class/eventfilter.h"
 
 #include <QScrollBar>
 #include <QWheelEvent>
+
+#include "class/eventfilter.h"
+#include "ribbonbuttongroup.h"
 
 RibbonTabContent::RibbonTabContent(QWidget *parent)
     : QWidget(parent), ui(new Ui::RibbonTabContent) {
@@ -41,6 +41,8 @@ RibbonTabContent::RibbonTabContent(QWidget *parent)
                 hb->setValue(hb->value() - delta);
             });
     connect(hb, &QScrollBar::valueChanged, this,
+            &RibbonTabContent::updateButtonIndicator);
+    connect(hb, &QScrollBar::rangeChanged, this,
             &RibbonTabContent::updateButtonIndicator);
 
     constexpr auto delta = 10;
@@ -90,6 +92,15 @@ int RibbonTabContent::groupCount() const {
     return ui->ribbonHorizontalLayout->count();
 }
 
+void RibbonTabContent::setToolGroupsEnabled(bool enabled) {
+    auto layout = ui->ribbonHorizontalLayout;
+    for (int i = 0; i < layout->count(); ++i) {
+        if (auto group = layout->itemAt(i)->widget()) {
+            group->setEnabled(enabled);
+        }
+    }
+}
+
 QSize RibbonTabContent::sizeHint() const {
     return ui->ribbonTabScrollAreaContent->sizeHint();
 }
@@ -105,6 +116,9 @@ void RibbonTabContent::resizeEvent(QResizeEvent *event) {
 }
 
 void RibbonTabContent::updateButtonIndicator() {
+    if (!isVisible()) {
+        return;
+    }
     if (groupCount() == 0) {
         ui->btnPrev->setVisible(false);
         ui->btnNext->setVisible(false);

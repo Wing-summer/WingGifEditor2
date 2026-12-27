@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
  <class>EditorSettingDialog</class>
- <widget class="QWidget" name="EditorSettingDialog">
+ <widget class="QDialog" name="EditorSettingDialog">
   <property name="geometry">
    <rect>
     <x>0</x>
@@ -73,7 +73,7 @@
       <item row="2" column="0">
        <widget class="QLabel" name="lblWinState">
         <property name="text">
-         <string>WinState</string>
+         <string>Window State</string>
         </property>
        </widget>
       </item>
@@ -98,14 +98,14 @@
       <item>
        <widget class="QCheckBox" name="cbNativeTitile">
         <property name="text">
-         <string>UseNativeTitleBar</string>
+         <string>Use Native Title Bar</string>
         </property>
        </widget>
       </item>
       <item>
        <widget class="QCheckBox" name="cbNativeFileDialog">
         <property name="text">
-         <string>UseNativeFileDialog</string>
+         <string>Use Native File Dialog</string>
         </property>
        </widget>
       </item>
@@ -115,7 +115,7 @@
    <item>
     <widget class="QLabel" name="lblRestartTip">
      <property name="text">
-      <string>Restart2TakeEffect</string>
+      <string>Restart required for changes to take effect</string>
      </property>
     </widget>
    </item>

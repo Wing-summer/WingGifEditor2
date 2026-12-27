@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -16,14 +16,15 @@
 */
 
 #include "createreversedialog.h"
-#include "utilities.h"
+
 #include <QShortcut>
 #include <QVBoxLayout>
 
+#include "utilities.h"
+
 CreateReverseDialog::CreateReverseDialog(int max, QWidget *parent)
-    : FramelessDialogBase(parent) {
-    auto widget = new QWidget(this);
-    auto layout = new QVBoxLayout(widget);
+    : QDialog(parent) {
+    auto layout = new QVBoxLayout(this);
     layout->addWidget(new QLabel(tr("Start"), this));
     layout->addSpacing(3);
     sbfrom = new QSpinBox(this);
@@ -50,8 +51,8 @@ CreateReverseDialog::CreateReverseDialog(int max, QWidget *parent)
     connect(s, &QShortcut::activated, this, &CreateReverseDialog::on_accept);
     layout->addWidget(dbbox);
 
-    buildUpContent(widget);
-    setWindowTitle(tr("CreateReverseDialog"));
+    adjustSize();
+    setWindowTitle(tr("Create Reverse Animation"));
     setWindowIcon(ICONRES(QStringLiteral("reverseplus")));
 }
 

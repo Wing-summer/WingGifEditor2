@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>FrameFitDialog</class>
+ <widget class="QWidget" name="FrameFitDialog">
+  <layout class="QVBoxLayout" name="layout">
+   <item>
+    <widget class="QLabel" name="sizes">
+     <property name="wordWrap"><bool>true</bool></property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QComboBox" name="mode"/>
+   </item>
+   <item>
+    <widget class="AspectRatioPixmapLabel" name="preview">
+     <property name="minimumSize"><size><width>120</width><height>145</height></size></property>
+     <property name="alignment"><set>Qt::AlignmentFlag::AlignCenter</set></property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>AspectRatioPixmapLabel</class>
+   <extends>QLabel</extends>
+   <header>control/common/aspectratiopixmaplabel.h</header>
+  </customwidget>
+ </customwidgets>
+ <resources/>
+ <connections/>
+</ui>

@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "windowbar.h"
-#include "windowbar_p.h"
 
 #include <QApplication>
 #include <QStyle>
 #include <QtCore/QDebug>
 #include <QtCore/QLocale>
 #include <QtGui/QtEvents>
+
+#include "windowbar_p.h"
 
 namespace QWK {
 
@@ -112,49 +113,59 @@ QWidget *WindowBar::holder() const {
 void WindowBar::setIconButton(QAbstractButton *btn) {
     Q_D(WindowBar);
     auto org = takeIconButton();
-    if (org)
+    if (org) {
         org->deleteLater();
-    if (!btn)
+    }
+    if (!btn) {
         return;
+    }
     d->setWidgetAt(WindowBarPrivate::IconButton, btn);
-    if (d->autoIcon && d->w)
+    if (d->autoIcon && d->w) {
         btn->setIcon(d->w->windowIcon());
+    }
     btn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
 }
 
 void WindowBar::setMinButton(QAbstractButton *btn) {
     Q_D(WindowBar);
     auto org = takeMinButton();
-    if (org)
+    if (org) {
         org->deleteLater();
-    if (!btn)
+    }
+    if (!btn) {
         return;
+    }
     d->setWidgetAt(WindowBarPrivate::MinimumButton, btn);
     connect(btn, &QAbstractButton::clicked, this,
-            &WindowBar::minimizeRequested);
+            &WindowBar::sigOnMinimizeRequested);
 }
 
 void WindowBar::setMaxButton(QAbstractButton *btn) {
     Q_D(WindowBar);
     auto org = takeMaxButton();
-    if (org)
+    if (org) {
         org->deleteLater();
-    if (!btn)
+    }
+    if (!btn) {
         return;
+    }
     d->setWidgetAt(WindowBarPrivate::MaximumButton, btn);
     connect(btn, &QAbstractButton::clicked, this,
-            &WindowBar::maximizeRequested);
+            &WindowBar::sigOnMaximizeRequested);
 }
 
 void WindowBar::setCloseButton(QAbstractButton *btn) {
     Q_D(WindowBar);
     auto org = takeCloseButton();
-    if (org)
+    if (org) {
         org->deleteLater();
-    if (!btn)
+    }
+    if (!btn) {
         return;
+    }
     d->setWidgetAt(WindowBarPrivate::CloseButton, btn);
-    connect(btn, &QAbstractButton::clicked, this, &WindowBar::closeRequested);
+    connect(btn, &QAbstractButton::clicked, this,
+            &WindowBar::sigOnCloseRequested);
 }
 
 QAbstractButton *WindowBar::takeIconButton() {
@@ -171,7 +182,7 @@ QAbstractButton *WindowBar::takeMinButton() {
         return nullptr;
     }
     disconnect(btn, &QAbstractButton::clicked, this,
-               &WindowBar::minimizeRequested);
+               &WindowBar::sigOnMinimizeRequested);
     return btn;
 }
 
@@ -183,7 +194,7 @@ QAbstractButton *WindowBar::takeMaxButton() {
         return nullptr;
     }
     disconnect(btn, &QAbstractButton::clicked, this,
-               &WindowBar::maximizeRequested);
+               &WindowBar::sigOnMaximizeRequested);
     return btn;
 }
 
@@ -195,7 +206,7 @@ QAbstractButton *WindowBar::takeCloseButton() {
         return nullptr;
     }
     disconnect(btn, &QAbstractButton::clicked, this,
-               &WindowBar::closeRequested);
+               &WindowBar::sigOnCloseRequested);
     return btn;
 }
 
@@ -248,14 +259,29 @@ bool WindowBar::eventFilter(QObject *obj, QEvent *event) {
         case QEvent::WindowIconChange: {
             if (d_ptr->autoIcon && iconBtn) {
                 iconBtn->setIcon(w->windowIcon());
-                iconChanged(w->windowIcon());
             }
             break;
         }
         case QEvent::WindowTitleChange: {
             if (d_ptr->autoTitle && label) {
                 label->setText(w->windowTitle());
-                titleChanged(w->windowTitle());
+                constexpr auto padding = 5;
+                auto width =
+                    QFontMetrics(font()).horizontalAdvance(w->windowTitle()) +
+                    padding + padding;
+                if (iconBtn) {
+                    width += iconBtn->iconSize().width();
+                }
+                if (maxBtn) {
+                    width += maxBtn->sizeHint().width();
+                }
+                if (minButton()) {
+                    width += minButton()->sizeHint().width();
+                }
+                if (closeButton()) {
+                    width += closeButton()->sizeHint().width();
+                }
+                this->setMinimumWidth(width);
             }
             break;
         }
@@ -271,10 +297,6 @@ bool WindowBar::eventFilter(QObject *obj, QEvent *event) {
     }
     return QWidget::eventFilter(obj, event);
 }
-
-void WindowBar::titleChanged(const QString &text) { Q_UNUSED(text) }
-
-void WindowBar::iconChanged(const QIcon &icon) { Q_UNUSED(icon) }
 
 WindowBar::WindowBar(WindowBarPrivate &d, QWidget *parent)
     : QLabel(parent), d_ptr(&d) {

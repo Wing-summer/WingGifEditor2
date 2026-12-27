@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -21,19 +21,18 @@
 #include <QMetaEnum>
 #include <QPushButton>
 
-#include "class/languagemanager.h"
-#include "class/settingmanager.h"
-#include "class/skinmanager.h"
+#include "class/settings/languagemanager.h"
+#include "class/settings/settingmanager.h"
+#include "class/settings/thememanager.h"
 #include "utilities.h"
 
 EditorSettingDialog::EditorSettingDialog(QWidget *parent)
-    : FramelessDialogBase(parent), ui(new Ui::EditorSettingDialog) {
-    auto widget = new QWidget(this);
-    widget->setMinimumSize(400, 400);
-    ui->setupUi(widget);
+    : QDialog(parent), ui(new Ui::EditorSettingDialog) {
+    setMinimumSize(400, 400);
+    ui->setupUi(this);
 
     auto set = &SettingManager::instance();
-    ui->cbLanguage->addItem(tr("SystemDefault"));
+    ui->cbLanguage->addItem(tr("System default"));
 
     auto &lang = LanguageManager::instance();
     const auto langs = lang.langs();
@@ -46,10 +45,7 @@ EditorSettingDialog::EditorSettingDialog(QWidget *parent)
                 SettingManager::instance().setDefaultLang(data);
             });
 
-    auto e = QMetaEnum::fromType<SkinManager::Theme>();
-    for (int i = 0; i < e.keyCount(); ++i) {
-        ui->cbTheme->addItem(SkinManager::tr(e.valueToKey(i)));
-    }
+    ui->cbTheme->addItems({tr("Dark"), tr("Light"), tr("System default")});
     connect(ui->cbTheme, &QComboBox::currentIndexChanged, set,
             &SettingManager::setThemeID);
 
@@ -58,7 +54,8 @@ EditorSettingDialog::EditorSettingDialog(QWidget *parent)
     connect(ui->cbNativeFileDialog, &QCheckBox::toggled, set,
             &SettingManager::setUseNativeFileDialog);
 
-    ui->cbWinState->addItems({tr("Normal"), tr("Maximized"), tr("FullScreen")});
+    ui->cbWinState->addItems(
+        {tr("Normal"), tr("Maximized"), tr("Full Screen")});
     connect(ui->cbWinState, &QComboBox::currentIndexChanged, this,
             [](int index) {
                 Qt::WindowState state = Qt::WindowState::WindowMaximized;
@@ -76,16 +73,15 @@ EditorSettingDialog::EditorSettingDialog(QWidget *parent)
                 SettingManager::instance().setDefaultWinState(state);
             });
 
-    Utilities::addSpecialMark(ui->lblTheme);
     Utilities::addSpecialMark(ui->lblLanguage);
     Utilities::addSpecialMark(ui->lblRestartTip);
     Utilities::addSpecialMark(ui->lblWinState);
 
-    buildUpContent(widget);
+    adjustSize();
 
     reload();
 
-    setWindowTitle(tr("Setting"));
+    setWindowTitle(tr("Settings"));
     setWindowIcon(ICONRES(QStringLiteral("setting")));
 }
 

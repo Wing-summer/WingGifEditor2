@@ -33,6 +33,7 @@ public:
 protected:
     QVector<int> _indices;
     QVector<QSharedPointer<GifFrame>> imgs;
+    GifLayers _layers;
 };
 
 #endif // REMOVEFRAMECOMMAND_H

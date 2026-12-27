@@ -18,9 +18,8 @@
 #ifndef EXPORTDIALOG_H
 #define EXPORTDIALOG_H
 
-#include "framelessdialogbase.h"
-
 #include <QButtonGroup>
+#include <QDialog>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QObject>
@@ -32,7 +31,7 @@ struct ExportResult {
     ExportImageType type;
 };
 
-class ExportDialog : public FramelessDialogBase {
+class ExportDialog : public QDialog {
     Q_OBJECT
 public:
     ExportDialog(bool isGlobal, QWidget *parent = nullptr);

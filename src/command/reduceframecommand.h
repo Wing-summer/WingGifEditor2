@@ -32,6 +32,7 @@ public:
 
 private:
     QMap<int, std::variant<QPair<int, int>, QSharedPointer<GifFrame>>> _cache;
+    GifLayers _layers;
 };
 
 #endif // REDUCEFRAMECOMMAND_H

@@ -20,8 +20,23 @@
 
 #include <cstdint>
 
+#include <QImageReader>
+#include <QSize>
+
 constexpr auto FRAME_COUNT_LIMIT = 400;
 constexpr auto FRAME_DEFAULT_DELAY = 40;
 constexpr int FRAME_MAX_SIZE = UINT16_MAX;
+
+[[nodiscard]] inline bool isSupportedGifCanvas(const QSize &size) {
+    constexpr qint64 megabyte = 1024 * 1024;
+    constexpr qint64 maxRasterBytes = 256 * megabyte;
+    const auto readerLimit = QImageReader::allocationLimit();
+    const auto byteBudget = readerLimit > 0
+                                ? qMin(maxRasterBytes, readerLimit * megabyte)
+                                : maxRasterBytes;
+    return !size.isEmpty() && size.width() <= FRAME_MAX_SIZE &&
+           size.height() <= FRAME_MAX_SIZE &&
+           qint64(size.width()) * size.height() <= byteBudget / 4;
+}
 
 #endif // DEFINE_H

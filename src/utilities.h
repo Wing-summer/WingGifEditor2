@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -27,21 +27,14 @@
 #include <QScreen>
 #include <QWidget>
 
+#include "class/settings/thememanager.h"
+
 Q_DECL_UNUSED static inline QString NAMEICONRES(const QString &name) {
-    return QStringLiteral(":/com.wingsummer.winggif/images/") + name +
-           QStringLiteral(".png");
+    return ThemeManager::iconResource(name);
 }
 
 Q_DECL_UNUSED static inline QIcon ICONRES(const QString &name) {
-    static QHash<QString, QIcon> cache;
-    auto picon = cache.find(name);
-    if (picon == cache.end()) {
-        QIcon icon(NAMEICONRES(name));
-        cache.insert(name, icon);
-        return icon;
-    } else {
-        return *picon;
-    }
+    return ThemeManager::instance().icon(name);
 }
 
 class Utilities {
@@ -68,8 +61,9 @@ public:
     }
 
     inline static void moveToCenter(QWidget *window) {
-        if (window == nullptr)
+        if (window == nullptr) {
             return;
+        }
         auto screen = qApp->primaryScreen()->availableSize();
         window->move((screen.width() - window->width()) / 2,
                      (screen.height() - window->height()) / 2);
@@ -87,7 +81,7 @@ public:
                           std::is_same_v<T, QAbstractButton> ||
                           std::is_base_of_v<QAbstractButton, T>) {
                 w->setText(w->text() + QStringLiteral(" (*)"));
-                w->setToolTip(QApplication::tr("OptionNeedRestart"));
+                w->setToolTip(QApplication::tr("Restart required"));
             }
         }
     }

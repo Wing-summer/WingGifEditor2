@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -18,22 +18,31 @@
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 
-#include "QWingRibbon/ribbon.h"
-#include "QWingRibbon/ribbonbuttongroup.h"
-#include "class/gifcontentmodel.h"
-#include "class/playgifmanager.h"
-#include "class/recentfilemanager.h"
-#include "control/gifcontentgallery.h"
-#include "control/gifeditor.h"
-#include "dialog/framelessmainwindow.h"
-#include "utilities.h"
+#include <functional>
+#include <optional>
 
+#include <QButtonGroup>
+#include <QListWidget>
 #include <QMainWindow>
+#include <QPointer>
 #include <QShortcut>
 #include <QSplitter>
 #include <QUndoStack>
 
-class MainWindow : public FramelessMainWindow {
+#include "QWingRibbon/ribbon.h"
+#include "QWingRibbon/ribbonbuttongroup.h"
+
+#include "class/application/recentfilemanager.h"
+#include "class/file/gifframeeffects.h"
+#include "control/editor/actionsidebar.h"
+#include "control/editor/gifcontentgallery.h"
+#include "control/editor/gifeditor.h"
+#include "dialog/gifeffectdialog.h"
+#include "model/gifcontentmodel.h"
+#include "model/playgifmanager.h"
+#include "utilities.h"
+
+class MainWindow : public QMainWindow {
     Q_OBJECT
 
 public:
@@ -166,6 +175,7 @@ private slots:
     void on_setdelay();
     void on_scaledelay();
     void on_insertpic();
+    void on_insertblank();
     void on_merge();
 
     void on_scalepic();
@@ -175,6 +185,17 @@ private slots:
     void on_clockwise();
     void on_anticlockwise();
 
+    void on_pixelate();
+    void on_blur();
+    void on_watermark();
+    void on_titleframe();
+    void on_border();
+    void on_shadow();
+    void on_progressbar();
+    void on_fade();
+    void on_slide();
+    void on_smoothloop();
+
     void on_fullscreen();
     void on_about();
     void on_sponsor();
@@ -183,6 +204,40 @@ private slots:
 private:
     RibbonTabContent *buildFilePage(RibbonTabContent *tab);
     RibbonTabContent *buildEditPage(RibbonTabContent *tab);
+    void buildDrawingPage(RibbonTabContent *tab);
+    void addDrawingTool(RibbonButtonGroup *pannel, GifEditor::DrawingTool tool,
+                        const QString &icon, const QString &title);
+    void updateEditStateWidgets();
+    void onRibbonTabChanged(int index);
+    void onCurrentFrameChanged(const QModelIndex &current);
+    bool canDrawOnCurrentFrame() const;
+    void selectDrawingTool();
+    void chooseDrawingColor();
+    void updateDrawingSwatch();
+    void chooseDrawingWidth();
+    void showDrawingTextFormat();
+    void finishDrawing();
+    void updateDrawingPreview();
+    void showLayers();
+    void refreshLayers();
+    void setGroupedLayers(bool grouped);
+    void assignLayerGroup(const QList<QUuid> &ids);
+    void toggleLayerGroup(QListWidgetItem *header);
+    void selectDrawingLayer(QListWidgetItem *item);
+    void changeLayerVisibility(QListWidgetItem *item);
+    void moveDrawingLayer(const QModelIndex &, int first, int,
+                          const QModelIndex &, int destination);
+    void showLayerMenu(const QPoint &pos);
+    void syncLayerSelection();
+    void insertDrawingPicture();
+    void setDrawingScope(bool single);
+    void drawingHistory(bool redo);
+    void updateLayerPreview();
+    void onHistoryChanged();
+    void onDrawingStopped();
+    void startDrawingTool();
+    void updateDrawingControls();
+    void clearDrawingTool();
     RibbonTabContent *buildViewPage(RibbonTabContent *tab);
     RibbonTabContent *buildSettingPage(RibbonTabContent *tab);
     RibbonTabContent *buildAboutPage(RibbonTabContent *tab);
@@ -191,11 +246,24 @@ private:
     bool writeGif(const QString &gif, QString &comment,
                   unsigned int loopCount = 0);
     bool exportGifFrames(const QString &dirPath, const char *ext,
-                         bool isGlobal);
-    bool loadfromImages(const QStringList &filenames, int defaultDelay,
-                        qsizetype index = 0, const QSize &size = QSize());
-    bool loadfromGifs(const QStringList &gifs, qsizetype index,
-                      const QSize &size);
+                         const QVector<int> &indices);
+    void showSaveOptions(bool saveAs);
+    void showFileInfo();
+    void showFrameDelay(const QString &title, std::function<void(int)> apply);
+    using FrameBatch = QVector<QSharedPointer<GifFrame>>;
+    using FrameSource = std::function<QPair<int, QImage>(qsizetype)>;
+    using FrameBatchReady =
+        std::function<void(FrameBatch, Qt::AspectRatioMode)>;
+    static GifLayers fittedLayers(GifLayers layers, const FrameBatch &source,
+                                  const FrameBatch &batch,
+                                  Qt::AspectRatioMode mode);
+    void prepareFrames(const QSize &size, qsizetype count, FrameSource source,
+                       FrameBatchReady ready,
+                       std::optional<Qt::AspectRatioMode> mode = {},
+                       FrameBatch frames = {});
+    void insertFrames(qsizetype index, FrameBatch frames,
+                      std::function<void()> onInserted = {},
+                      GifLayers layers = {});
 
     void setSaved(bool b);
 
@@ -214,10 +282,16 @@ private:
     void loadCacheIcon();
     void updateGifMessage();
 
-    int getNewFrameInterval();
-
     void setAsNewGif();
     bool isNewGif() const;
+
+    void buildEffectsPage(RibbonTabContent *tab);
+    void presentEffect(const QString &title, GifEffectDialog *page,
+                       std::function<void(GifFrameEffects::Settings)> apply);
+    void editFrameImages(GifFrameEffects::Kind kind, const QString &title);
+    void applyFrameEffect(const GifFrameEffects::Settings &options,
+                          const QString &title);
+    void insertTransition(GifFrameEffects::Kind kind, const QString &title);
 
     static bool checkGlobalModifiers(const Qt::KeyboardModifiers &mods);
 
@@ -230,15 +304,33 @@ protected:
 
 private:
     Ribbon *m_ribbon = nullptr;
+    RibbonTabContent *_drawingPage = nullptr;
+    QButtonGroup *_drawingTools = nullptr;
+    QToolButton *_drawingColorButton = nullptr;
+    QToolButton *_drawingWidthButton = nullptr;
+    QToolButton *_drawingFillButton = nullptr;
+    QToolButton *_finishDrawingButton = nullptr;
+    QToolButton *_singleFrameButton = nullptr;
+    QPointer<QListWidget> _layers;
+    QPointer<QWidget> _textFormatPage;
+    bool _groupedLayers = true;
+    QSet<QString> _collapsedGroups;
+    QShortcut *_playShortcut = nullptr;
+
+    QColor _drawingColor{Qt::red};
+    int _strokeWidth = 3;
+    bool _editModeEnabled = false;
     QStatusBar *m_status = nullptr;
 
     QLabel *_status = nullptr;
     QSplitter *_splitter = nullptr;
+    ActionSidebar *_actionSidebar = nullptr;
     PlayGifManager *_player = nullptr;
     GifEditor *_editor = nullptr;
     GifContentModel *_model = nullptr;
     GifContentGallery *_gallery = nullptr;
     QString _curfilename;
+    unsigned int _saveLoop = 0;
     QString _lastusedpath;
 
     QMenu *m_recentMenu = nullptr;

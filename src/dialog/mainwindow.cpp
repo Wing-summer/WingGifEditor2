@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -17,24 +17,36 @@
 
 #include "mainwindow.h"
 
-#include <QtConcurrent/QtConcurrentMap>
+#include <algorithm>
+#include <limits>
+#include <memory>
+#include <optional>
 
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QDateTime>
 #include <QDesktopServices>
+#include <QFileDialog>
+#include <QLayout>
+#include <QLocale>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QStandardPaths>
 #include <QStatusBar>
 
 #include "QWingRibbon/ribbontabcontent.h"
-#include "class/appmanager.h"
-#include "class/clipboardhelper.h"
-#include "class/gifcontentmodel.h"
-#include "class/giffile.h"
-#include "class/gifwriter.h"
-#include "class/languagemanager.h"
-#include "class/qkeysequences.h"
-#include "class/settingmanager.h"
-#include "class/waitingloop.h"
-#include "class/wingfiledialog.h"
-#include "class/winginputdialog.h"
-#include "class/wingmessagebox.h"
+
+#include "class/application/appmanager.h"
+#include "class/file/clipboardhelper.h"
+#include "class/file/giffile.h"
+#include "class/file/gifwriter.h"
+#include "class/settings/languagemanager.h"
+#include "class/settings/settingmanager.h"
+#include "class/util/qkeysequences.h"
+#include "class/util/waitingloop.h"
 #include "command/cropimagecommand.h"
 #include "command/delayframecommand.h"
 #include "command/delframedircommand.h"
@@ -43,28 +55,24 @@
 #include "command/moveframecommand.h"
 #include "command/reduceframecommand.h"
 #include "command/removeframecommand.h"
+#include "command/replaceframecommand.h"
 #include "command/reverseframecommand.h"
 #include "command/rotateframecommand.h"
 #include "command/scaleframecommand.h"
-#include "control/gifcontentgallery.h"
-#include "control/toast.h"
+#include "control/common/toast.h"
+#include "control/editor/actionsidebar.h"
+#include "control/editor/gifcontentgallery.h"
+#include "control/editor/sidebarform.h"
 #include "define.h"
 #include "dialog/aboutsoftwaredialog.h"
-#include "dialog/createreversedialog.h"
-#include "dialog/exportdialog.h"
-#include "dialog/fileinfodialog.h"
-#include "dialog/gifsavedialog.h"
+#include "dialog/framefitdialog.h"
 #include "dialog/newdialog.h"
-#include "dialog/reduceframedialog.h"
-#include "dialog/scalegifdialog.h"
+#include "model/gifcontentmodel.h"
 #include "settings/editorsettingdialog.h"
-
-#include <QCloseEvent>
-#include <QPainter>
 
 constexpr auto EMPTY_FUNC = [] {};
 
-MainWindow::MainWindow(QWidget *parent) : FramelessMainWindow(parent) {
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     this->setUpdatesEnabled(false);
 
     // recent file manager init
@@ -90,37 +98,124 @@ MainWindow::MainWindow(QWidget *parent) : FramelessMainWindow(parent) {
     _splitter->setOrientation(Qt::Vertical);
 
     _editor = new GifEditor(QImage(NAMEICONRES("icon")), this);
+    connect(_editor, &GifEditor::drawingFinishRequested, this,
+            &MainWindow::finishDrawing);
+    connect(_editor, &GifEditor::drawingStopped, this,
+            &MainWindow::onDrawingStopped);
     _splitter->addWidget(_editor);
     _gallery = new GifContentGallery(this);
     _gallery->setContextMenuPolicy(Qt::CustomContextMenu);
     _splitter->addWidget(_gallery);
 
     _model = new GifContentModel(_gallery);
+    connect(_model, &GifContentModel::frameWriteFailed, this, [this] {
+        Toast::toast(this, NAMEICONRES("info"),
+                     tr("Could not store the edited frames."));
+    });
     _model->setLinkedListView(_gallery);
     _model->setLinkedEditor(_editor);
+    _editor->bindDocument(_model, &undo);
+    connect(_model, &GifContentModel::layersChanged, this,
+            &MainWindow::updateLayerPreview);
+    connect(_editor, &GifEditor::layerSelectionChanged, this,
+            &MainWindow::syncLayerSelection);
+    connect(
+        _editor, &GifEditor::textEditingStarted, this,
+        [this] {
+            if (!_layers && !_textFormatPage && _editor->editingText()) {
+                showDrawingTextFormat();
+            }
+        },
+        Qt::QueuedConnection);
+    connect(_editor, &GifEditor::historyRequested, this,
+            &MainWindow::drawingHistory);
     connect(_model, &GifContentModel::sigUpdateUIProcess, this,
-            [] { qApp->processEvents(); });
+            [] { qApp->processEvents(QEventLoop::ExcludeUserInputEvents); });
     _gallery->setSelectionMode(QAbstractItemView::ExtendedSelection);
     _gallery->setMaximumHeight(300);
-    connect(_gallery->selectionModel(), &QItemSelectionModel::currentRowChanged,
-            this,
-            [=](const QModelIndex &current, const QModelIndex & /*previous*/) {
-                auto i = current.row();
-                auto img = _model->image(i);
-                auto delay = _model->delay(i);
-                _editor->setImage(img);
+
+    auto workspace = new QSplitter(Qt::Horizontal, cw);
+    workspace->addWidget(_splitter);
+    _actionSidebar = new ActionSidebar(workspace);
+    workspace->addWidget(_actionSidebar);
+    workspace->setChildrenCollapsible(false);
+    workspace->setStretchFactor(0, 1);
+    workspace->setStretchFactor(1, 0);
+    _actionSidebar->hide();
+    connect(_gallery->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, [this] {
+                updateDrawingPreview();
+                _actionSidebar->setFrameCounts(getSelectedIndices().size(),
+                                               _model->frameCount());
+            });
+    connect(_model, &QAbstractItemModel::modelAboutToBeReset, this,
+            &MainWindow::finishDrawing);
+    connect(_model, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+            &MainWindow::finishDrawing);
+    connect(_model, &QAbstractItemModel::rowsAboutToBeInserted, this,
+            &MainWindow::finishDrawing);
+    connect(_model, &QAbstractItemModel::rowsAboutToBeMoved, this,
+            &MainWindow::finishDrawing);
+    connect(_model, &QAbstractItemModel::modelAboutToBeReset, _actionSidebar,
+            &ActionSidebar::dismiss);
+    connect(&undo, &QUndoStack::indexChanged, this,
+            &MainWindow::onHistoryChanged);
+    const auto applyDelay = [this](int value, bool allFrames,
+                                   bool proportional) {
+        if (_model->frameCount() == 0) {
+            return;
+        }
+        auto indices = allFrames ? QVector<int>{} : getSelectedIndices();
+        // An empty index list means all frames to the existing commands.
+        if (!allFrames && indices.isEmpty()) {
+            return;
+        }
+        if (proportional) {
+            undo.push(new DelayScaleCommand(_model, indices, value));
+        } else {
+            undo.push(new DelayFrameCommand(_model, indices, value));
+        }
+    };
+    connect(_actionSidebar, &ActionSidebar::delayRequested, this,
+            [applyDelay](int value, bool allFrames) {
+                applyDelay(value, allFrames, false);
+            });
+    connect(_actionSidebar, &ActionSidebar::delayScaleRequested, this,
+            [applyDelay](int value, bool allFrames) {
+                applyDelay(value, allFrames, true);
+            });
+    connect(_actionSidebar, &ActionSidebar::reduceRequested, this,
+            [this](int begin, int end, int period) {
+                if (begin < 0 || end >= _model->frameCount() || period < 2 ||
+                    end - begin + 1 < period) {
+                    return;
+                }
+                undo.push(
+                    new ReduceFrameCommand(_model, begin, end, period - 1));
                 updateGifMessage();
             });
+    connect(_actionSidebar, &ActionSidebar::scaleRequested, this,
+            [this](const QSize &size, bool objects) {
+                if (_model->frameCount() == 0 || size == _model->frameSize()) {
+                    return;
+                }
+                undo.push(new ScaleFrameCommand(_model, size.width(),
+                                                size.height(), objects));
+            });
+    connect(_gallery->selectionModel(), &QItemSelectionModel::currentRowChanged,
+            this, &MainWindow::onCurrentFrameChanged);
     connect(_model, &QAbstractListModel::rowsInserted, this,
             &MainWindow::updateGifMessage);
     connect(_model, &QAbstractListModel::rowsRemoved, this,
+            &MainWindow::updateGifMessage);
+    connect(_model, &QAbstractListModel::rowsMoved, this,
             &MainWindow::updateGifMessage);
 
     auto ldata = SettingManager::instance().editorLayout();
     if (!ldata.isEmpty()) {
         _splitter->restoreState(ldata);
     }
-    layout->addWidget(_splitter, 1);
+    layout->addWidget(workspace, 1);
 
     m_status = new QStatusBar(this);
 
@@ -138,7 +233,7 @@ MainWindow::MainWindow(QWidget *parent) : FramelessMainWindow(parent) {
 
     m_iBatch = new QToolButton(m_status);
     m_iBatch->setIcon(ICONRES("batch"));
-    m_iBatch->setToolTip(tr("GlobalKey"));
+    m_iBatch->setToolTip(tr("Global Actions"));
     m_iBatch->setStyleSheet(disableStyle);
     m_iBatch->setEnabled(false);
     m_status->addPermanentWidget(m_iBatch);
@@ -146,14 +241,14 @@ MainWindow::MainWindow(QWidget *parent) : FramelessMainWindow(parent) {
     m_iSaved = new QToolButton(m_status);
     m_iSaved->setIcon(_infoSaved);
     m_iSaved->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    m_iSaved->setToolTip(tr("InfoSave"));
+    m_iSaved->setToolTip(tr("Save changes?"));
     m_iSaved->setStyleSheet(disableStyle);
 
     m_status->addPermanentWidget(m_iSaved);
 
     layout->addWidget(m_status);
 
-    buildUpContent(cw);
+    setCentralWidget(cw);
 
     _player = new PlayGifManager(this);
     _player->setTickIntervals([this](qsizetype index) -> int {
@@ -163,15 +258,16 @@ MainWindow::MainWindow(QWidget *parent) : FramelessMainWindow(parent) {
         return _model->delay(index);
     });
     connect(_player, &PlayGifManager::tick, this, [=](int index) {
-        auto i = _model->index(index);
-        _gallery->setCurrentIndex(i);
+        if (!_editor->drawingActive()) {
+            _gallery->setCurrentIndex(_model->index(index));
+        }
     });
     connect(_player, &PlayGifManager::playStateChanged, this,
             &MainWindow::updatePlayState);
 
-    auto psc = new QShortcut(QKeySequence(Qt::Key_Space), this);
-    psc->setContext(Qt::ShortcutContext::WindowShortcut);
-    connect(psc, &QShortcut::activated, this, [=] {
+    _playShortcut = new QShortcut(QKeySequence(Qt::Key_Space), this);
+    _playShortcut->setContext(Qt::ShortcutContext::WindowShortcut);
+    connect(_playShortcut, &QShortcut::activated, this, [this] {
         if (_curfilename.isEmpty()) {
             return;
         }
@@ -189,29 +285,40 @@ MainWindow::MainWindow(QWidget *parent) : FramelessMainWindow(parent) {
     connect(&undo, &QUndoStack::cleanChanged, this,
             [=](bool clean) { this->setSaved(clean && !isNewGif()); });
 
-    connect(_editor, &GifEditor::selRectChanged, this, [=](const QRectF &rect) {
-        auto r = rect.toRect();
+    connect(_editor, &GifEditor::selRectChanged, this,
+            [this](const QRectF &rect) {
+                if (_editor->isCuttingMode()) {
+                    _actionSidebar->setCropRect(rect.toRect());
+                }
+            });
+    connect(_actionSidebar, &ActionSidebar::cropRectChanged, this,
+            [this](const QRect &rect) {
+                if (_editor->isCuttingMode()) {
+                    _editor->setSelRect(rect.x(), rect.y(), rect.width(),
+                                        rect.height());
+                }
+            });
+    connect(_actionSidebar, &ActionSidebar::dismissed, this, [this] {
+        _layers = nullptr;
+        _textFormatPage = nullptr;
         if (_editor->isCuttingMode()) {
-            updateTipMessage(QStringLiteral("X: %1, Y: %2, W: %3, H: %4")
-                                 .arg(r.x())
-                                 .arg(r.y())
-                                 .arg(r.width())
-                                 .arg(r.height()));
+            _editor->setCropMode(false);
         }
     });
-    connect(_editor, &GifEditor::cropFinished, this, [=](bool finished) {
-        _editor->setCropMode(false);
-        this->setEditModeEnabled(true);
-        clearTipMessage();
+    connect(_editor, &GifEditor::cropFinished, this, [this](bool finished) {
         if (finished) {
-            auto sel = _editor->selRect();
-            if (sel.size() == _model->frameSize() || sel.x() < 0 ||
-                sel.y() < 0 || sel.width() < 0 || sel.height() < 0) {
-                return;
-            }
-            undo.push(new CropImageCommand(_model, sel.toRect()));
+            _actionSidebar->applyCropSelection();
+        } else {
+            _actionSidebar->dismiss();
         }
     });
+    connect(_actionSidebar, &ActionSidebar::cropRequested, this,
+            [this](const QRect &rect) {
+                const QRect bounds(QPoint{}, _model->frameSize());
+                if (rect.isValid() && bounds.contains(rect) && bounds != rect) {
+                    undo.push(new CropImageCommand(_model, rect));
+                }
+            });
 
     // note: this signal is customed and the QPoint is global
     connect(
@@ -225,32 +332,35 @@ MainWindow::MainWindow(QWidget *parent) : FramelessMainWindow(parent) {
             menu.addAction(ICONRES(QStringLiteral("reverse")), tr("Reverse"),
                            shortcuts.keySequence(QKeySequences::Key::REV_ALL),
                            this, &MainWindow::on_reverse);
-            menu.addAction(ICONRES(QStringLiteral("setdelay")), tr("SetDelay"),
+            menu.addAction(ICONRES(QStringLiteral("setdelay")), tr("Set Delay"),
                            shortcuts.keySequence(QKeySequences::Key::SET_DELAY),
                            this, &MainWindow::on_setdelay);
-            menu.addAction(ICONRES(QStringLiteral("scale")), tr("ScaleGif"),
+            menu.addAction(ICONRES(QStringLiteral("scale")), tr("Scale GIF"),
                            shortcuts.keySequence(QKeySequences::Key::SCALE_PIC),
                            this, &MainWindow::on_scalepic);
-            menu.addAction(ICONRES(QStringLiteral("cutpic")), tr("CutGif"),
+            menu.addAction(ICONRES(QStringLiteral("cutpic")), tr("Crop GIF"),
                            shortcuts.keySequence(QKeySequences::Key::CUT_PIC),
                            this, &MainWindow::on_crop);
             menu.addSeparator();
             menu.addAction(
-                ICONRES(QStringLiteral("rml")), tr("DeleteBefore"),
+                ICONRES(QStringLiteral("rml")), tr("Delete Frames Before"),
                 shortcuts.keySequence(QKeySequences::Key::DEL_BEFORE), this,
                 &MainWindow::on_delbefore);
-            menu.addAction(ICONRES(QStringLiteral("rmr")), tr("DeleteAfter"),
+            menu.addAction(ICONRES(QStringLiteral("rmr")),
+                           tr("Delete Frames After"),
                            shortcuts.keySequence(QKeySequences::Key::DEL_AFTER),
                            this, &MainWindow::on_delafter);
             menu.addSeparator();
-            menu.addAction(ICONRES(QStringLiteral("fliph")), tr("FilpH"), this,
-                           &MainWindow::on_fliph);
-            menu.addAction(ICONRES(QStringLiteral("flipv")), tr("FlipV"), this,
-                           &MainWindow::on_flipv);
-            menu.addAction(ICONRES(QStringLiteral("rotatel")), tr("RotateLeft"),
-                           this, &MainWindow::on_clockwise);
-            menu.addAction(ICONRES(QStringLiteral("rotater")), tr("RotateR"),
-                           this, &MainWindow::on_anticlockwise);
+            menu.addAction(ICONRES(QStringLiteral("fliph")),
+                           tr("Flip Horizontal"), this, &MainWindow::on_fliph);
+            menu.addAction(ICONRES(QStringLiteral("flipv")),
+                           tr("Flip Vertical"), this, &MainWindow::on_flipv);
+            menu.addAction(ICONRES(QStringLiteral("rotatel")),
+                           tr("Rotate Counterclockwise"), this,
+                           &MainWindow::on_clockwise);
+            menu.addAction(ICONRES(QStringLiteral("rotater")),
+                           tr("Rotate Clockwise"), this,
+                           &MainWindow::on_anticlockwise);
             menu.exec(gp);
         });
 
@@ -308,189 +418,354 @@ void MainWindow::buildUpRibbonBar() {
     auto a = buildEditPage(m_ribbon->addTab(tr("Edit")));
     m_editStateWidgets << a;
     _playDisWidgets << a;
+    _drawingPage = m_ribbon->addTab(tr("Drawing"));
+    buildDrawingPage(_drawingPage);
+    m_editStateWidgets << _drawingPage;
+    _playDisWidgets << _drawingPage;
+    connect(m_ribbon, &Ribbon::currentChanged, this,
+            &MainWindow::onRibbonTabChanged);
+    auto effects = m_ribbon->addTab(tr("Effects"));
+    buildEffectsPage(effects);
+    m_editStateWidgets << effects;
+    _playDisWidgets << effects;
     m_editStateWidgets << buildViewPage(m_ribbon->addTab(tr("View")));
-    _playDisWidgets << buildSettingPage(m_ribbon->addTab(tr("Setting")));
+    _playDisWidgets << buildSettingPage(m_ribbon->addTab(tr("Settings")));
     _playDisWidgets << buildAboutPage(m_ribbon->addTab(tr("About")));
-    connect(m_ribbon, &Ribbon::onDragDropFiles, this,
-            [=](const QStringList &files) {
-                QString f;
-
-                if (files.size() > 1) {
-                    bool ok;
-                    f = WingInputDialog::getItem(this, tr("ChooseFile"),
-                                                 tr("Choose to open"), files, 0,
-                                                 false, &ok);
-                    if (!ok) {
-                        return;
-                    }
-                } else {
-                    f = files.first();
+    connect(m_ribbon, &Ribbon::sigOnDragDropFiles, this,
+            [this](const QStringList &files) {
+                if (files.isEmpty()) {
+                    return;
                 }
-
-                openGif(f);
+                if (files.size() == 1) {
+                    if (ensureSafeClose()) {
+                        openGif(files.constFirst());
+                    }
+                    return;
+                }
+                auto page = new SidebarForm(this);
+                auto choice = new QComboBox(page);
+                choice->setSizeAdjustPolicy(
+                    QComboBox::AdjustToMinimumContentsLengthWithIcon);
+                choice->setMinimumContentsLength(18);
+                for (const auto &file : files) {
+                    choice->addItem(QFileInfo(file).fileName(), file);
+                    choice->setItemData(choice->count() - 1, file,
+                                        Qt::ToolTipRole);
+                }
+                page->rows()->addRow(tr("Choose a file to open"), choice);
+                _actionSidebar->present(
+                    tr("Choose File"), page,
+                    [this, choice] {
+                        const auto filename = choice->currentData().toString();
+                        if (!filename.isEmpty() && ensureSafeClose()) {
+                            openGif(filename);
+                        }
+                    },
+                    tr("Open"));
             });
 }
 
-void MainWindow::updateTipMessage(const QString &msg) { _status->setText(msg); }
+void MainWindow::updateTipMessage(const QString &msg) {
+    _status->setText(msg);
+    m_status->layout()->activate();
+    _status->repaint();
+}
 
 void MainWindow::clearTipMessage() { _status->clear(); }
 
 void MainWindow::on_new() {
     _player->stop();
-    if (ensureSafeClose()) {
-        updateTipMessage(tr("Newing..."));
-        NewDialog d(this);
-        if (d.exec()) {
-            WaitingLoop dw(tr("NewFromPicsGif"));
-            if (loadfromImages(d.getFilenames(), getNewFrameInterval())) {
-                setAsNewGif();
-                setSaved(false);
-                _gallery->setCurrentIndex(_model->index(0));
-                setEditModeEnabled(true);
+    finishDrawing();
+
+    struct PreparedGif {
+        QSize canvas;
+        FrameBatch frames;
+    };
+
+    auto prepared = std::make_shared<PreparedGif>();
+    auto page = new NewDialog(this);
+    connect(page, &NewDialog::draftChanged, page, [this, page] {
+        _actionSidebar->setApplyLabel(page, page->createLabel());
+        _actionSidebar->refreshApply();
+    });
+    _actionSidebar->present(
+        tr("New GIF"), page,
+        [this, prepared] {
+            undo.clear();
+            setAsNewGif();
+            _model->resetDocument(prepared->canvas, prepared->frames);
+            _gallery->setCurrentIndex(_model->index(0));
+            _editor->fitOpenSize();
+            setSaved(false);
+            setEditModeEnabled(true);
+            updateGifMessage();
+        },
+        page->createLabel(), [page] { return page->canCreate(); },
+        [this, page, prepared] {
+            const auto filenames = page->filenames();
+            const auto size = page->canvasSize();
+            const auto delay = page->frameDelay();
+            const auto fit = page->fitMode();
+            if (!ensureSafeClose()) {
+                return false;
             }
-        }
-        clearTipMessage();
-    }
+
+            // An explicit fit mode keeps preparation on this page. Don't
+            // replace the existing document until every frame is ready.
+            prepared->frames.clear();
+            prepareFrames(
+                size, qMax(qsizetype(1), filenames.size()),
+                [size, delay, filenames](qsizetype index) {
+                    if (!filenames.isEmpty()) {
+                        QImageReader reader(filenames.at(index));
+                        reader.setAutoTransform(true);
+                        return qMakePair(delay, reader.read());
+                    }
+                    QImage image(size, QImage::Format_RGB32);
+                    if (!image.isNull()) {
+                        image.fill(Qt::white);
+                    }
+                    return qMakePair(delay, image);
+                },
+                [prepared, size](FrameBatch frames, Qt::AspectRatioMode) {
+                    prepared->canvas = size;
+                    prepared->frames = std::move(frames);
+                },
+                fit);
+            return !prepared->frames.isEmpty();
+        });
 }
 
 void MainWindow::on_open() {
     _player->stop();
-    if (ensureSafeClose()) {
-        updateTipMessage(tr("Opening..."));
-        auto filename = WingFileDialog::getOpenFileName(
-            this, tr("ChooseFile"), _lastusedpath, "gif (*.gif)");
-        if (filename.isEmpty())
-            return;
-
-        _lastusedpath = Utilities::getAbsoluteDirPath(filename);
-
-        openGif(filename);
-        clearTipMessage();
+    if (!ensureSafeClose()) {
+        return;
     }
+    auto filename = QFileDialog::getOpenFileName(
+        this, tr("Choose File"), _lastusedpath, "gif (*.gif)", nullptr,
+        SettingManager::instance().fileDialogOptions());
+    if (filename.isEmpty()) {
+        return;
+    }
+
+    _lastusedpath = QFileInfo(filename).absolutePath();
+    updateTipMessage(tr("Opening GIF..."));
+    const auto clearStatus = qScopeGuard([this] { clearTipMessage(); });
+    openGif(filename);
+    updateGifMessage();
 }
 
 void MainWindow::on_save() {
-    _player->stop();
-    if (isNewGif()) {
-        on_saveas();
+    if (_model->frameCount() == 0) {
         return;
     }
-
-    updateTipMessage(tr("Saving..."));
-
-    GifSaveDialog d(_model->comment());
-    d.setWindowIcon(ICONRES(QStringLiteral("save")));
-    GifSaveResult r;
-    if (d.exec()) {
-        r = d.getResult();
+    if (isNewGif() || _curfilename.isEmpty()) {
+        showSaveOptions(true);
     } else {
-        clearTipMessage();
-        return;
+        showSaveOptions(false);
     }
-
-    WingProgressDialog dw;
-    dw.dialog()->setCancelButton(nullptr);
-    dw.dialog()->setLabelText(tr("SaveGif"));
-    dw.dialog()->setRange(0, 0);
-
-    if (writeGif(_curfilename, r.comment, r.loop)) {
-        undo.setClean();
-        _model->setComment(r.comment);
-        Toast::toast(this, NAMEICONRES("save"), tr("SaveSuccess"));
-    } else {
-        WingMessageBox::critical(this, qAppName(), tr("SaveFail"));
-    }
-
-    clearTipMessage();
 }
 
 void MainWindow::on_saveas() {
+    if (_model->frameCount() != 0) {
+        showSaveOptions(true);
+    }
+}
+
+void MainWindow::showSaveOptions(bool saveAs) {
     _player->stop();
+    auto page = new SidebarForm(this);
+    page->setObjectName(QStringLiteral("actionSavePage"));
+    auto loop = page->spin(tr("Loop"), QStringLiteral("actionSaveLoop"), 0,
+                           std::numeric_limits<quint16>::max(), _saveLoop);
+    page->note(tr("A loop value of 0 means infinite playback"));
+    auto includeComment = new QCheckBox(tr("Include comment"), page);
+    auto comment = new QLineEdit(_model->comment(), page);
+    comment->setObjectName(QStringLiteral("actionSaveComment"));
+    comment->setPlaceholderText(tr("Comment"));
+    includeComment->setChecked(!comment->text().isEmpty());
+    comment->setEnabled(includeComment->isChecked());
+    connect(includeComment, &QCheckBox::toggled, comment,
+            &QLineEdit::setEnabled);
+    page->rows()->addRow(includeComment);
+    page->rows()->addRow(comment);
 
-    updateTipMessage(tr("SavingAs..."));
-    GifSaveDialog d(_model->comment());
-    d.setWindowIcon(ICONRES(QStringLiteral("saveas")));
-    GifSaveResult r;
-    if (d.exec()) {
-        r = d.getResult();
-    } else {
-        clearTipMessage();
-        return;
-    }
-
-    auto filename = WingFileDialog::getSaveFileName(
-        this, tr("ChooseSaveFile"), _lastusedpath,
-        QStringLiteral("gif (*.gif)"));
-    if (filename.isEmpty()) {
-        clearTipMessage();
-        return;
-    }
-
-    _lastusedpath = Utilities::getAbsoluteDirPath(filename);
-
-    WaitingLoop wl(tr("SaveAsGif"));
-
-    if (writeGif(filename, r.comment, r.loop)) {
-        undo.setClean();
-        _model->setComment(r.comment);
-        _curfilename = filename;
-        m_recentmanager->addRecentFile(filename);
-        Toast::toast(this, NAMEICONRES("saveas"), tr("SaveSuccess"));
-    } else {
-        Toast::toast(this, NAMEICONRES("saveas"), tr("SaveFail"));
-    }
-
-    clearTipMessage();
+    _actionSidebar->present(
+        saveAs ? tr("Save GIF As") : tr("Save GIF"), page,
+        [this, saveAs, loop, comment, includeComment] {
+            auto text =
+                includeComment->isChecked() ? comment->text() : QString{};
+            const auto loopCount = static_cast<unsigned int>(loop->value());
+            auto filename = _curfilename;
+            if (saveAs) {
+                filename = QFileDialog::getSaveFileName(
+                    this, tr("Choose a save path"), _lastusedpath,
+                    QStringLiteral("GIF (*.gif)"), nullptr,
+                    SettingManager::instance().fileDialogOptions());
+                if (filename.isEmpty()) {
+                    return;
+                }
+            }
+            if (!writeGif(filename, text, loopCount)) {
+                QMessageBox::critical(this, qAppName(), tr("Save failed"));
+                return;
+            }
+            _saveLoop = loopCount;
+            _model->setComment(text);
+            if (saveAs) {
+                _curfilename = filename;
+                _lastusedpath = QFileInfo(filename).absolutePath();
+                m_recentmanager->addRecentFile(filename);
+            }
+            undo.setClean();
+            setSaved(true);
+            updateGifMessage();
+            Toast::toast(this, NAMEICONRES("save"), tr("Saved successfully"));
+        },
+        saveAs ? tr("Choose a save path") : tr("Save"));
 }
 
 void MainWindow::on_export() {
-    _player->stop();
-
-    updateTipMessage(tr("Exporting..."));
-    bool isGlobal = isGLobalOp();
-    ExportDialog d(isGlobal, this);
-    if (d.exec()) {
-        auto res = d.getResult();
-        const char *ext = nullptr;
-        switch (res.type) {
-        case ExportImageType::PNG: {
-            ext = "png";
-            break;
-        }
-        case ExportImageType::JPG: {
-            ext = "jpg";
-            break;
-        }
-        case ExportImageType::TIFF: {
-            ext = "tiff";
-            break;
-        }
-        case ExportImageType::WEBP: {
-            ext = "webp";
-            break;
-        }
-        }
-
-        WaitingLoop wl(tr("ExportFrames"));
-
-        if (exportGifFrames(res.path, ext, isGlobal)) {
-            Toast::toast(this, NAMEICONRES("saveas"), tr("ExportSuccess"));
-        } else {
-            Toast::toast(this, NAMEICONRES("saveas"), tr("ExportFail"));
-        }
+    if (_model->frameCount() == 0) {
+        return;
     }
-    clearTipMessage();
+    _player->stop();
+    auto page = new SidebarForm(this);
+    page->setObjectName(QStringLiteral("actionExportPage"));
+    auto scope = new QComboBox(page);
+    scope->setObjectName(QStringLiteral("actionExportScope"));
+    scope->addItems({tr("Selected frames"), tr("All frames")});
+    scope->setCurrentIndex(isGLobalOp() ? 1 : 0);
+    const auto refreshScope = [this, scope] {
+        scope->setItemText(
+            0, tr("Selected frames (%1)").arg(getSelectedIndices().size()));
+        scope->setItemText(1, tr("All frames (%1)").arg(_model->frameCount()));
+        _actionSidebar->refreshApply();
+    };
+    connect(_gallery->selectionModel(), &QItemSelectionModel::selectionChanged,
+            page, refreshScope);
+    connect(scope, &QComboBox::currentIndexChanged, page,
+            [this] { _actionSidebar->refreshApply(); });
+    page->rows()->addRow(tr("Apply to"), scope);
+
+    auto format = new QComboBox(page);
+    format->setObjectName(QStringLiteral("actionExportFormat"));
+    format->addItems({QStringLiteral("PNG"), QStringLiteral("JPG"),
+                      QStringLiteral("TIFF"), QStringLiteral("WEBP")});
+    page->rows()->addRow(tr("Format"), format);
+    auto folder = new QLineEdit(QDir::homePath(), page);
+    folder->setObjectName(QStringLiteral("actionExportFolder"));
+    const auto pictures =
+        QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (!_lastusedpath.isEmpty()) {
+        folder->setText(_lastusedpath);
+    } else if (!pictures.isEmpty() && QDir(pictures).exists()) {
+        folder->setText(pictures);
+    }
+    auto browse = new QPushButton(tr("Choose Folder"), page);
+    connect(browse, &QPushButton::clicked, page, [this, folder] {
+        const auto path = QFileDialog::getExistingDirectory(
+            this, tr("Choose Folder"), folder->text(),
+            SettingManager::instance().fileDialogOptions(
+                QFileDialog::ShowDirsOnly));
+        if (!path.isEmpty()) {
+            folder->setText(path);
+        }
+    });
+    connect(folder, &QLineEdit::textChanged, page,
+            [this] { _actionSidebar->refreshApply(); });
+    page->rows()->addRow(tr("Folder"), folder);
+    page->rows()->addRow(browse);
+    refreshScope();
+    _actionSidebar->present(
+        tr("Export Frames"), page,
+        [this, scope, format, folder] {
+            const auto indices = scope->currentIndex() == 1
+                                     ? getAllFrameIndices()
+                                     : getSelectedIndices();
+            const auto ext = format->currentText().toLower().toLatin1();
+            const auto path = folder->text().trimmed();
+            QDir dir(path);
+            if (indices.isEmpty() || path.isEmpty() || !dir.exists()) {
+                return;
+            }
+            const auto conflicting = std::any_of(
+                indices.cbegin(), indices.cend(), [&dir, &ext](int i) {
+                    return dir.exists(QStringLiteral("%1.%2").arg(i).arg(
+                        QString::fromLatin1(ext)));
+                });
+            if (conflicting &&
+                QMessageBox::question(
+                    this, tr("Export Frames"),
+                    tr("Replace existing files with the same names?")) !=
+                    QMessageBox::Yes) {
+                return;
+            }
+            if (exportGifFrames(path, ext.constData(), indices)) {
+                Toast::toast(this, NAMEICONRES("saveas"),
+                             tr("Exported successfully"));
+            } else {
+                Toast::toast(this, NAMEICONRES("saveas"), tr("Export failed"));
+            }
+        },
+        tr("Export"),
+        [this, scope, folder] {
+            const auto path = folder->text().trimmed();
+            return !path.isEmpty() && QDir(path).exists() &&
+                   (scope->currentIndex() == 1 ||
+                    !getSelectedIndices().isEmpty());
+        });
+}
+
+void MainWindow::showFileInfo() {
+    if (_model->frameCount() == 0) {
+        return;
+    }
+    auto page = new SidebarForm(this);
+    auto row = [page](const QString &label, const QString &value) {
+        auto text = new QLabel(page);
+        text->setTextFormat(Qt::PlainText);
+        text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        text->setWordWrap(true);
+        text->setText(value);
+        page->rows()->addRow(label, text);
+    };
+    const QFileInfo file(_curfilename);
+    const auto size = _model->frameSize();
+    row(tr("File Name:"), isNewGif() ? tr("Untitled") : file.fileName());
+    row(tr("Size:"),
+        QStringLiteral("%1 × %2").arg(size.width()).arg(size.height()));
+    row(tr("Comment:"), _model->comment());
+    if (!isNewGif() && file.isFile()) {
+        row(tr("File Path:"), file.absoluteFilePath());
+        row(tr("File Size:"), Utilities::processBytesCount(file.size()));
+        row(tr("Creation Time:"),
+            QLocale().toString(file.birthTime(), QLocale::ShortFormat));
+        row(tr("Access Time:"),
+            QLocale().toString(file.lastRead(), QLocale::ShortFormat));
+        row(tr("Modification Time:"),
+            QLocale().toString(file.lastModified(), QLocale::ShortFormat));
+    }
+    _actionSidebar->present(tr("File Info"), page);
 }
 
 void MainWindow::on_close() {
     _player->stop();
     if (ensureSafeClose()) {
+        _editor->stopDrawing();
         _editor->setImage(QImage(NAMEICONRES(QStringLiteral("icon"))));
         _model->clearData();
         _curfilename.clear();
         undo.clear();
+        updateGifMessage();
         _editor->fitOpenSize();
         setEditModeEnabled(false);
+    }
+}
+
+void MainWindow::onHistoryChanged() {
+    if (!_editor->drawingActive()) {
+        _actionSidebar->dismiss();
     }
 }
 
@@ -512,12 +787,12 @@ void MainWindow::on_copy() {
         auto index = i.row();
         sel.append(_model->frame(index));
     }
-    if (ClipBoardHelper::setImageFrames(sel)) {
+    if (ClipBoardHelper::setImageFrames(sel, _model->layers())) {
         Toast::toast(this, NAMEICONRES(QStringLiteral("copy")),
-                     tr("CopyToClipBoard"));
+                     tr("Data copied to clipboard!"));
     } else {
         Toast::toast(this, NAMEICONRES(QStringLiteral("copy")),
-                     tr("UnCopyToClipBoard"));
+                     tr("Copy to clipboard failed due to size limits!"));
     }
 }
 
@@ -526,7 +801,7 @@ void MainWindow::on_cut() {
     auto sels = getSelectedIndices();
     if (sels.size() == _model->frameCount()) {
         Toast::toast(this, NAMEICONRES(QStringLiteral("cut")),
-                     tr("MustKeepOneFrame"));
+                     tr("At least one frame must be kept"));
         return;
     }
     QVector<int> indices;
@@ -535,24 +810,23 @@ void MainWindow::on_cut() {
         indices.append(index);
         sel.append(_model->frame(index));
     }
-    if (!ClipBoardHelper::setImageFrames(sel)) {
+    if (!ClipBoardHelper::setImageFrames(sel, _model->layers())) {
         Toast::toast(this, NAMEICONRES(QStringLiteral("cut")),
-                     tr("UnCutToClipBoard"));
+                     tr("Cut to clipboard failed due to size limits!"));
         return;
     }
     undo.push(new RemoveFrameCommand(_model, indices));
     Toast::toast(this, NAMEICONRES(QStringLiteral("cut")),
-                 tr("CutToClipBoard"));
+                 tr("Data cut to clipboard!"));
 }
 
 void MainWindow::on_paste() {
     _player->stop();
     auto pos = _gallery->currentIndex().row() + 1;
     QVector<QSharedPointer<GifFrame>> imgs;
-    ClipBoardHelper::getImageFrames(imgs);
-    if (imgs.count()) {
-        undo.push(new InsertFrameCommand(_model, pos, imgs));
-    }
+    GifLayers layers;
+    ClipBoardHelper::getImageFrames(imgs, layers);
+    insertFrames(pos, imgs, {}, layers);
 }
 
 void MainWindow::on_del() {
@@ -560,7 +834,7 @@ void MainWindow::on_del() {
     auto sels = getSelectedIndices();
     if (sels.size() == _model->frameCount()) {
         Toast::toast(this, NAMEICONRES(QStringLiteral("cut")),
-                     tr("MustKeepOneFrame"));
+                     tr("At least one frame must be kept"));
         return;
     }
     undo.push(new RemoveFrameCommand(_model, sels));
@@ -587,15 +861,25 @@ void MainWindow::on_desel() {
 }
 
 void MainWindow::on_goto() {
-    _player->stop();
-    bool ok;
-    auto index = WingInputDialog::getInt(
-        this, tr("Goto"), tr("PleaseInputIndex"),
-        _gallery->currentIndex().row() + 1, 1, _model->frameCount(), 1, &ok);
-    if (ok) {
-        _gallery->clearSelection();
-        _gallery->setCurrentIndex(_model->index(index - 1));
+    const auto count = _model->frameCount();
+    if (count == 0) {
+        return;
     }
+    _player->stop();
+    auto page = new SidebarForm(this);
+    auto target =
+        page->spin(tr("Frame"), QStringLiteral("actionGotoFrame"), 1,
+                   static_cast<int>(count), _gallery->currentIndex().row() + 1);
+    _actionSidebar->present(
+        tr("Go To"), page,
+        [this, target] {
+            const auto targetIndex = _model->index(target->value() - 1);
+            if (targetIndex.isValid()) {
+                _gallery->clearSelection();
+                _gallery->setCurrentIndex(targetIndex);
+            }
+        },
+        tr("Go To"));
 }
 
 void MainWindow::on_beginframe() {
@@ -616,7 +900,11 @@ void MainWindow::on_last() {
     _gallery->setCurrentIndex(index);
 }
 
-void MainWindow::on_play() { _player->play(_gallery->currentIndex().row()); }
+void MainWindow::on_play() {
+    _actionSidebar->dismiss();
+    _editor->stopDrawing();
+    _player->play(_gallery->currentIndex().row());
+}
 
 void MainWindow::on_stop() { _player->stop(); }
 
@@ -637,13 +925,14 @@ void MainWindow::on_endframe() {
 }
 
 void MainWindow::on_decreaseframe() {
-    _player->stop();
-    ReduceFrameDialog d(_model->frameCount(), this);
-    if (d.exec()) {
-        auto res = d.getResult();
-        undo.push(
-            new ReduceFrameCommand(_model, res.start, res.end, res.stepcount));
+    const auto count = _model->frameCount();
+    if (count < 2 || !_editModeEnabled) {
+        return;
     }
+    _player->stop();
+    finishDrawing();
+    _actionSidebar->dismiss();
+    _actionSidebar->showReduce(static_cast<int>(count));
 }
 
 void MainWindow::on_delbefore() {
@@ -729,122 +1018,227 @@ void MainWindow::on_moveright() {
 }
 
 void MainWindow::on_createreverse() {
-    if (_model->frameCount() == 0) {
+    const auto count = _model->frameCount();
+    if (count == 0) {
         return;
     }
-
     _player->stop();
-    CreateReverseDialog d(_model->frameCount(), this);
-    if (d.exec()) {
-        auto res = d.getResult();
-        QVector<QSharedPointer<GifFrame>> datas;
-        datas.reserve(res.end - res.start + 1);
-        for (int i = res.end; i >= res.start; --i) {
-            auto image = _model->image(i);
-            auto delay = _model->delay(i);
-            datas.append(_model->generateFrame(image, delay));
+    auto page = new SidebarForm(this);
+    auto first =
+        page->spin(tr("First frame"), QStringLiteral("actionReverseFirst"), 1,
+                   static_cast<int>(count), 1);
+    auto last =
+        page->spin(tr("Last frame"), QStringLiteral("actionReverseLast"), 1,
+                   static_cast<int>(count), static_cast<int>(count));
+    auto status = page->note({});
+    const auto update = [this, first, last, status] {
+        const int total = last->value() - first->value() + 1;
+        if (total < 1) {
+            status->setText(
+                tr("The end frame must not precede the start frame."));
+        } else if (total > FRAME_COUNT_LIMIT - _model->frameCount()) {
+            status->setText(tr("Too many GIF frames."));
+        } else {
+            status->clear();
         }
-        undo.push(new InsertFrameCommand(_model, res.end, datas));
-    }
+        _actionSidebar->refreshApply();
+    };
+    connect(first, &QSpinBox::valueChanged, page, update);
+    connect(last, &QSpinBox::valueChanged, page, update);
+    update();
+    _actionSidebar->present(
+        tr("Create Reverse Animation"), page,
+        [this, first, last] {
+            const auto begin = first->value() - 1;
+            const auto end = last->value() - 1;
+            FrameBatch frames;
+            frames.reserve(end - begin + 1);
+            QHash<quint64, quint64> mapping;
+            for (int i = end; i >= begin; --i) {
+                auto source = _model->frame(i);
+                auto copy = source->duplicate();
+                mapping.insert(source->id(), copy->id());
+                frames.append(copy);
+            }
+            insertFrames(end + 1, frames, {},
+                         LayerStack::copy(_model->layers(), mapping));
+        },
+        {},
+        [this, first, last] {
+            const int total = last->value() - first->value() + 1;
+            return total > 0 &&
+                   total <= FRAME_COUNT_LIMIT - _model->frameCount();
+        });
 }
 
 void MainWindow::on_setdelay() {
-    if (_model->frameCount() == 0) {
+    const auto count = _model->frameCount();
+    if (count == 0 || !_editModeEnabled) {
         return;
     }
 
     _player->stop();
-
-    bool ok;
-    bool isGlobal = isGLobalOp();
-    auto time = WingInputDialog::getInt(
-        this, isGlobal ? tr("DelayTime") + tr("(Global)") : tr("DelayTime"),
-        tr("Inputms"), _model->delay(0), 1, INT_MAX, 1, &ok);
-    if (ok) {
-        QVector<int> is;
-        if (!isGlobal) {
-            is = getSelectedIndices();
-        }
-        undo.push(new DelayFrameCommand(_model, is, time));
-    }
+    finishDrawing();
+    _actionSidebar->dismiss();
+    const auto indices = getSelectedIndices();
+    const bool allFrames = isGLobalOp();
+    const auto first =
+        allFrames || indices.isEmpty() ? 0 : indices.constFirst();
+    const auto current = _gallery->currentIndex().row();
+    const auto initial =
+        !allFrames && indices.contains(current) ? current : first;
+    _actionSidebar->setFrameCounts(indices.size(), count);
+    _actionSidebar->showDelay(_model->delay(initial), allFrames);
 }
 
 void MainWindow::on_scaledelay() {
-    _player->stop();
-
-    bool ok;
-    bool isGlobal = isGLobalOp();
-    auto scale = WingInputDialog::getInt(
-        this,
-        isGlobal ? tr("ScaleDelayTime") + tr("(Global)") : tr("ScaleDelayTime"),
-        tr("InputPercent"), 100, 1, 100, 1, &ok);
-
-    QVector<int> is;
-    if (ok) {
-        if (!isGlobal) {
-            auto indices = _gallery->selectionModel()->selectedRows();
-
-            for (auto &i : indices) {
-                is.append(i.row());
-            }
-        }
-        undo.push(new DelayScaleCommand(_model, is, scale));
+    const auto count = _model->frameCount();
+    if (count == 0 || !_editModeEnabled) {
+        return;
     }
+    _player->stop();
+    finishDrawing();
+    _actionSidebar->dismiss();
+    _actionSidebar->setFrameCounts(getSelectedIndices().size(), count);
+    _actionSidebar->showDelay(100, isGLobalOp(), true);
+}
+
+void MainWindow::on_insertblank() {
+    _player->stop();
+    const auto size = _model->frameSize();
+    if (size.isEmpty()) {
+        return;
+    }
+    if (_model->frameCount() >= FRAME_COUNT_LIMIT) {
+        QMessageBox::warning(this, qAppName(), tr("Too many GIF frames."));
+        return;
+    }
+    const auto pos = _gallery->currentIndex().row() + 1;
+    showFrameDelay(tr("Insert Blank Frame"), [this, size, pos](int delay) {
+        QImage image(size, QImage::Format_RGB32);
+        if (!image.isNull()) {
+            image.fill(Qt::white);
+        }
+        auto frame = _model->generateFrame(image, delay);
+        if (!frame) {
+            QMessageBox::warning(this, qAppName(),
+                                 tr("Could not store the edited frames."));
+            return;
+        }
+        insertFrames(pos, {frame});
+    });
 }
 
 void MainWindow::on_insertpic() {
     _player->stop();
-
-    auto filenames =
-        WingFileDialog::getOpenFileNames(this, tr("ChooseFile"), _lastusedpath,
-                                         tr("Images (*.jpg *.tiff *.png)"));
-    if (filenames.isEmpty())
+    const auto filenames = QFileDialog::getOpenFileNames(
+        this, tr("Choose File"), _lastusedpath,
+        tr("Images (*.jpg *.tiff *.png)"), nullptr,
+        SettingManager::instance().fileDialogOptions());
+    if (filenames.isEmpty()) {
         return;
-    _lastusedpath = QFileInfo(filenames.first()).absoluteDir().absolutePath();
-
-    WaitingLoop wl(tr("InsertPics"));
-
-    auto pos = _gallery->currentIndex().row() + 1;
-    if (loadfromImages(filenames, pos, getNewFrameInterval(),
-                       _model->frameSize())) {
-        Toast::toast(this, NAMEICONRES("pics"), tr("InsertPicsSuccess"));
-    } else {
-        Toast::toast(this, NAMEICONRES("pics"), tr("InsertPicsFailed"));
     }
+    _lastusedpath = QFileInfo(filenames.first()).absolutePath();
+    if (filenames.size() > FRAME_COUNT_LIMIT - _model->frameCount()) {
+        QMessageBox::warning(this, qAppName(), tr("Too many GIF frames."));
+        return;
+    }
+    const auto pos = _gallery->currentIndex().row() + 1;
+    showFrameDelay(tr("Insert Images"), [this, filenames, pos](int delay) {
+        prepareFrames(
+            _model->frameSize(), filenames.size(),
+            [filenames, delay](qsizetype i) {
+                return qMakePair(delay, QImage(filenames.at(i)));
+            },
+            [this, pos](FrameBatch frames, Qt::AspectRatioMode) {
+                undo.push(new InsertFrameCommand(_model, pos, frames));
+                Toast::toast(this, NAMEICONRES("picture"),
+                             tr("Image sequence inserted successfully"));
+            });
+    });
 }
 
 void MainWindow::on_merge() {
     _player->stop();
-
-    auto filenames = WingFileDialog::getOpenFileNames(
-        this, tr("ChooseFile"), _lastusedpath, "gif (*.gif)");
-    if (filenames.isEmpty())
+    const auto filenames = QFileDialog::getOpenFileNames(
+        this, tr("Choose File"), _lastusedpath, "gif (*.gif)", nullptr,
+        SettingManager::instance().fileDialogOptions());
+    if (filenames.isEmpty()) {
         return;
-    _lastusedpath = QFileInfo(filenames.first()).absoluteDir().absolutePath();
-
-    WaitingLoop wl(tr("InsertGifs"));
-
-    auto pos = _gallery->currentIndex().row() + 1;
-    if (loadfromGifs(filenames, pos, _model->frameSize())) {
-        Toast::toast(this, NAMEICONRES("gifs"), tr("InsertGifsSuccess"));
     }
+    _lastusedpath = QFileInfo(filenames.first()).absolutePath();
+
+    FrameBatch frames;
+    for (const auto &filename : filenames) {
+        GifFile reader;
+        if (reader.load(filename) != GifFile::ErrorCode::SUCCEEDED ||
+            reader.frameCount() == 0) {
+            QMessageBox::warning(this, qAppName(),
+                                 tr("Could not read %1.").arg(filename));
+            return;
+        }
+        if (reader.frameCount() >
+            FRAME_COUNT_LIMIT - _model->frameCount() - frames.size()) {
+            QMessageBox::warning(this, qAppName(), tr("Too many GIF frames."));
+            return;
+        }
+        frames.append(reader.cbegin(), reader.cend());
+    }
+
+    insertFrames(_gallery->currentIndex().row() + 1, std::move(frames), [this] {
+        Toast::toast(this, NAMEICONRES("gifs"),
+                     tr("GIFs inserted successfully"));
+    });
 }
 
 void MainWindow::on_scalepic() {
+    if (_model->frameCount() == 0 || !_editModeEnabled) {
+        return;
+    }
     _player->stop();
-    ScaleGIFDialog d(_model->frameSize(), this);
-    if (d.exec()) {
-        auto res = d.getResult();
-        undo.push(new ScaleFrameCommand(_model, res.width, res.height));
+    finishDrawing();
+    _actionSidebar->dismiss();
+    const auto current = _gallery->currentIndex();
+    _actionSidebar->showScale(
+        _model->frameSize(),
+        _model->image(current.isValid() ? current.row() : 0));
+}
+
+void MainWindow::onCurrentFrameChanged(const QModelIndex &current) {
+    if (_editor->drawingActive()) {
+        updateDrawingPreview();
+        return;
+    }
+    const auto image = _model->image(current.row());
+    _editor->setImage(image);
+    if (_actionSidebar->isScaleActive()) {
+        _actionSidebar->setScalePreview(image);
+    }
+    updateEditStateWidgets();
+    updateGifMessage();
+}
+
+void MainWindow::onRibbonTabChanged(int) {
+    if (_editor && m_ribbon->currentWidget() != _drawingPage) {
+        finishDrawing();
+    }
+    if (_actionSidebar) {
+        _actionSidebar->dismiss();
     }
 }
 
 void MainWindow::on_crop() {
+    const auto size = _model->frameSize();
+    if (size.isEmpty() || !_editModeEnabled || _editor->isCuttingMode()) {
+        return;
+    }
     _player->stop();
-    setEditModeEnabled(false);
-    auto s = _model->frameSize();
-    _editor->setSelRect(0, 0, s.width(), s.height());
+    finishDrawing();
+    _actionSidebar->dismiss();
+    _editor->setSelRect(0, 0, size.width(), size.height());
     _editor->setCropMode(true);
+    _actionSidebar->showCrop(size, _editor->selRect().toRect());
+    _editor->setFocus();
 }
 
 void MainWindow::on_fliph() {
@@ -873,7 +1267,7 @@ void MainWindow::on_anticlockwise() {
 
 void MainWindow::on_fullscreen() { this->showFullScreen(); }
 
-void MainWindow::on_about() { AboutSoftwareDialog().exec(); }
+void MainWindow::on_about() { AboutSoftwareDialog(this).exec(); }
 
 void MainWindow::on_sponsor() {
     // Github is not easy to access for Chinese people,
@@ -909,7 +1303,7 @@ RibbonTabContent *MainWindow::buildFilePage(RibbonTabContent *tab) {
         addPannelAction(pannel, QStringLiteral("open"), tr("Open"),
                         &MainWindow::on_open, QKeySequence::Open);
 
-        addPannelAction(pannel, QStringLiteral("recent"), tr("RecentFiles"),
+        addPannelAction(pannel, QStringLiteral("recent"), tr("Recent Files"),
                         EMPTY_FUNC, {}, m_recentMenu);
     }
 
@@ -920,7 +1314,7 @@ RibbonTabContent *MainWindow::buildFilePage(RibbonTabContent *tab) {
                                               tr("Save"), &MainWindow::on_save,
                                               QKeySequence::Save);
         m_editStateWidgets << addPannelAction(
-            pannel, QStringLiteral("saveas"), tr("SaveAs"),
+            pannel, QStringLiteral("saveas"), tr("Save As"),
             &MainWindow::on_saveas,
             shortcuts.keySequence(QKeySequences::Key::SAVE_AS));
 
@@ -930,12 +1324,9 @@ RibbonTabContent *MainWindow::buildFilePage(RibbonTabContent *tab) {
                             shortcuts.keySequence(QKeySequences::Key::EXPORT));
         m_editStateWidgets.append(a);
         _gTools.append(a);
-        m_editStateWidgets << addPannelAction(
-            pannel, QStringLiteral("info"), tr("FileInfo"), [=] {
-                FileInfoDialog(_curfilename, _model->frameSize(),
-                               _model->comment())
-                    .exec();
-            });
+        m_editStateWidgets << addPannelAction(pannel, QStringLiteral("info"),
+                                              tr("File Info"),
+                                              &MainWindow::showFileInfo);
         m_editStateWidgets << addPannelAction(pannel, QStringLiteral("close"),
                                               tr("Close"),
                                               &MainWindow::on_close);
@@ -972,19 +1363,19 @@ RibbonTabContent *MainWindow::buildEditPage(RibbonTabContent *tab) {
     {
         auto pannel = tab->addGroup(tr("Frame"));
         addPannelAction(
-            pannel, QStringLiteral("rmframe"), tr("ReduceFrame"),
+            pannel, QStringLiteral("rmframe"), tr("Reduce Frame Count"),
             &MainWindow::on_decreaseframe,
             shortcuts.keySequence(QKeySequences::Key::REDUCE_FRAME));
-        addPannelAction(pannel, QStringLiteral("rml"), tr("DeleteBefore"),
-                        &MainWindow::on_delbefore,
+        addPannelAction(pannel, QStringLiteral("rml"),
+                        tr("Delete Frames Before"), &MainWindow::on_delbefore,
                         shortcuts.keySequence(QKeySequences::Key::DEL_BEFORE));
-        addPannelAction(pannel, QStringLiteral("rmr"), tr("DeleteAfter"),
-                        &MainWindow::on_delafter,
+        addPannelAction(pannel, QStringLiteral("rmr"),
+                        tr("Delete Frames After"), &MainWindow::on_delafter,
                         shortcuts.keySequence(QKeySequences::Key::DEL_AFTER));
-        addPannelAction(pannel, QStringLiteral("mvf"), tr("MoveLeft"),
+        addPannelAction(pannel, QStringLiteral("mvf"), tr("Move Left"),
                         &MainWindow::on_moveleft,
                         shortcuts.keySequence(QKeySequences::Key::MOV_LEFT));
-        addPannelAction(pannel, QStringLiteral("mvb"), tr("MoveRight"),
+        addPannelAction(pannel, QStringLiteral("mvb"), tr("Move Right"),
                         &MainWindow::on_moveright,
                         shortcuts.keySequence(QKeySequences::Key::MOV_RIGHT));
         _gTools << addPannelAction(
@@ -992,43 +1383,48 @@ RibbonTabContent *MainWindow::buildEditPage(RibbonTabContent *tab) {
             &MainWindow::on_reverse,
             shortcuts.keySequence(QKeySequences::Key::REV_ALL));
         _gTools << addPannelAction(
-            pannel, QStringLiteral("setdelay"), tr("SetDelay"),
+            pannel, QStringLiteral("setdelay"), tr("Set Delay"),
             &MainWindow::on_setdelay,
             shortcuts.keySequence(QKeySequences::Key::SET_DELAY));
     }
 
     {
         auto pannel = tab->addGroup(tr("Image"));
-        addPannelAction(pannel, QStringLiteral("scale"), tr("ScaleGif"),
+        addPannelAction(pannel, QStringLiteral("scale"), tr("Scale GIF"),
                         &MainWindow::on_scalepic,
                         shortcuts.keySequence(QKeySequences::Key::SCALE_PIC));
-        addPannelAction(pannel, QStringLiteral("cutpic"), tr("CutGif"),
+        addPannelAction(pannel, QStringLiteral("cutpic"), tr("Crop GIF"),
                         &MainWindow::on_crop,
                         shortcuts.keySequence(QKeySequences::Key::CUT_PIC));
-        _gTools << addPannelAction(pannel, QStringLiteral("fliph"), tr("FilpH"),
+        _gTools << addPannelAction(pannel, QStringLiteral("fliph"),
+                                   tr("Flip Horizontal"),
                                    &MainWindow::on_fliph);
-        _gTools << addPannelAction(pannel, QStringLiteral("flipv"), tr("FlipV"),
-                                   &MainWindow::on_flipv);
-        addPannelAction(pannel, QStringLiteral("rotatel"), tr("RotateLeft"),
+        _gTools << addPannelAction(pannel, QStringLiteral("flipv"),
+                                   tr("Flip Vertical"), &MainWindow::on_flipv);
+        addPannelAction(pannel, QStringLiteral("rotatel"),
+                        tr("Rotate Counterclockwise"),
                         &MainWindow::on_clockwise);
-        addPannelAction(pannel, QStringLiteral("rotater"), tr("RotateR"),
-                        &MainWindow::on_anticlockwise);
+        addPannelAction(pannel, QStringLiteral("rotater"),
+                        tr("Rotate Clockwise"), &MainWindow::on_anticlockwise);
     }
 
     {
-        auto pannel = tab->addGroup(tr("Effect"));
+        auto pannel = tab->addGroup(tr("Animation"));
         addPannelAction(pannel, QStringLiteral("reverseplus"),
-                        tr("CreateReverse"), &MainWindow::on_createreverse);
-        addPannelAction(pannel, QStringLiteral("scaledelay"), tr("ScaleDelay"),
+                        tr("Create Reverse Animation"),
+                        &MainWindow::on_createreverse);
+        addPannelAction(pannel, QStringLiteral("scaledelay"), tr("Scale Delay"),
                         &MainWindow::on_scaledelay,
                         shortcuts.keySequence(QKeySequences::Key::SCALE_DELAY));
     }
 
     {
-        auto pannel = tab->addGroup(tr("Merge"));
-        addPannelAction(pannel, QStringLiteral("picture"), tr("InsertPics"),
-                        &MainWindow::on_insertpic);
-        addPannelAction(pannel, QStringLiteral("gifs"), tr("MergeGIfs"),
+        auto pannel = tab->addGroup(tr("Insert"));
+        addPannelAction(pannel, QStringLiteral("blank-frame"),
+                        tr("Insert Blank Frame"), &MainWindow::on_insertblank);
+        addPannelAction(pannel, QStringLiteral("picture"),
+                        tr("Insert Image Sequence"), &MainWindow::on_insertpic);
+        addPannelAction(pannel, QStringLiteral("gifs"), tr("Merge GIFs"),
                         &MainWindow::on_merge);
     }
 
@@ -1039,12 +1435,12 @@ RibbonTabContent *MainWindow::buildViewPage(RibbonTabContent *tab) {
     auto shortcuts = QKeySequences::instance();
 
     {
-        auto pannel = tab->addGroup(tr("Player"));
+        auto pannel = tab->addGroup(tr("Playback"));
         _playDisWidgets << addPannelAction(
-            pannel, QStringLiteral("first"), tr("FirstFrame"),
+            pannel, QStringLiteral("first"), tr("First Frame"),
             &MainWindow::on_beginframe, QKeySequence(Qt::Key_Home));
         _playDisWidgets << addPannelAction(
-            pannel, QStringLiteral("back"), tr("LastFrame"),
+            pannel, QStringLiteral("back"), tr("Previous Frame"),
             &MainWindow::on_last, QKeySequence(Qt::Key_Left));
 
         _playDisWidgets << addPannelAction(pannel, QStringLiteral("gifplay"),
@@ -1053,20 +1449,20 @@ RibbonTabContent *MainWindow::buildViewPage(RibbonTabContent *tab) {
                                          tr("Stop"), &MainWindow::on_stop);
 
         _playDisWidgets << addPannelAction(
-            pannel, QStringLiteral("foreword"), tr("NextFrame"),
+            pannel, QStringLiteral("foreword"), tr("Next Frame"),
             &MainWindow::on_next, QKeySequence(Qt::Key_Right));
         _playDisWidgets << addPannelAction(
-            pannel, QStringLiteral("last"), tr("EndFrame"),
+            pannel, QStringLiteral("last"), tr("Last Frame"),
             &MainWindow::on_endframe, QKeySequence(Qt::Key_End));
     }
 
     {
-        auto pannel = tab->addGroup(tr("LoopUp"));
+        auto pannel = tab->addGroup(tr("Find"));
 
         auto menu = new QMenu(this);
 
-        menu->addAction(
-            newAction(tr("FitInView"), [this] { _editor->fitInEditorView(); }));
+        menu->addAction(newAction(tr("Fit to View"),
+                                  [this] { _editor->fitInEditorView(); }));
         menu->addAction(newAction(QStringLiteral("100%"),
                                   [this] { _editor->setZoom(100); }));
         menu->addSeparator();
@@ -1089,14 +1485,14 @@ RibbonTabContent *MainWindow::buildViewPage(RibbonTabContent *tab) {
         addPannelAction(pannel, QStringLiteral("scaleview"), tr("Scale"),
                         EMPTY_FUNC, {}, menu);
 
-        addPannelAction(pannel, QStringLiteral("selall"), tr("SelectAll"),
+        addPannelAction(pannel, QStringLiteral("selall"), tr("Select All"),
                         &MainWindow::on_selall, QKeySequence::SelectAll);
         addPannelAction(pannel, QStringLiteral("desel"), tr("Deselect"),
                         &MainWindow::on_desel, QKeySequence::Deselect);
         addPannelAction(pannel, QStringLiteral("selrev"),
-                        tr("ReverseSelection"), &MainWindow::on_selreverse,
+                        tr("Invert Selection"), &MainWindow::on_selreverse,
                         shortcuts.keySequence(QKeySequences::Key::SEL_REV));
-        addPannelAction(pannel, QStringLiteral("jmp"), tr("Goto"),
+        addPannelAction(pannel, QStringLiteral("jmp"), tr("Go To"),
                         &MainWindow::on_goto,
                         shortcuts.keySequence(QKeySequences::Key::SEL_REV));
         _playDisWidgets << pannel;
@@ -1124,33 +1520,35 @@ RibbonTabContent *MainWindow::buildAboutPage(RibbonTabContent *tab) {
     addPannelAction(pannel, QStringLiteral("wiki"), tr("Wiki"),
                     &MainWindow::on_wiki);
 
-    addPannelAction(pannel, QStringLiteral("qt"), tr("AboutQT"),
-                    [this] { WingMessageBox::aboutQt(this); });
+    addPannelAction(pannel, QStringLiteral("qt"), tr("About Qt"),
+                    [this] { QMessageBox::aboutQt(this); });
 
     return tab;
 }
 
 void MainWindow::openGif(const QString &filename) {
+    finishDrawing();
     if (filename == _curfilename) {
-        Toast::toast(this, NAMEICONRES("file"), tr("OpenedGif"));
+        Toast::toast(this, NAMEICONRES("file"),
+                     tr("This GIF file is already open"));
         return;
     }
-
-    _model->clearData();
-    undo.clear();
 
     if (checkIsGif(filename)) {
         auto r = readGif(filename);
         if (r == GifFile::ErrorCode::SUCCEEDED) {
             _curfilename = filename;
+            _saveLoop = 0;
+            undo.clear();
             setSaved(true);
+            updateGifMessage();
             setEditModeEnabled(true);
             m_recentmanager->addRecentFile(filename);
         } else {
             QString err;
             switch (r) {
             case GifFile::ErrorCode::ERR_OPEN_FAILED:
-                err = tr("Failed to open given file");
+                err = tr("Failed to open the specified file");
                 break;
             case GifFile::ErrorCode::ERR_NO_SCRN_DSCR:
                 err = tr("Screen descriptor has already been set");
@@ -1159,48 +1557,48 @@ void MainWindow::openGif(const QString &filename) {
                 err = tr("Neither global nor local color map");
                 break;
             case GifFile::ErrorCode::ERR_DATA_TOO_BIG:
-                err = tr("Number of pixels bigger than width * height");
+                err = tr("Number of pixels exceeds width * height");
                 break;
             case GifFile::ErrorCode::ERR_NOT_ENOUGH_MEM:
                 err = tr("Failed to allocate required memory");
                 break;
             case GifFile::ErrorCode::ERR_CLOSE_FAILED:
-                err = tr("Failed to close given file");
+                err = tr("Failed to close the specified file");
                 break;
             case GifFile::ErrorCode::ERR_READ_FAILED:
-                err = tr("Failed to read from given file");
+                err = tr("Failed to read the specified file");
                 break;
             case GifFile::ErrorCode::ERR_NOT_GIF_FILE:
                 err = tr("Data is not in GIF format");
                 break;
             case GifFile::ErrorCode::ERR_NO_IMAG_DSCR:
-                err = tr("No Image Descriptor detected");
+                err = tr("No image descriptor detected");
                 break;
             case GifFile::ErrorCode::ERR_WRONG_RECORD:
                 err = tr("Wrong record type detected");
                 break;
             case GifFile::ErrorCode::ERR_NOT_READABLE:
-                err = tr("Given file was not opened for read");
+                err = tr("The specified file was not opened for reading");
                 break;
             case GifFile::ErrorCode::ERR_IMAGE_DEFECT:
-                err = tr("Image is defective, decoding aborted");
+                err = tr("The image is corrupted, decoding aborted");
                 break;
             case GifFile::ErrorCode::ERR_EOF_TOO_SOON:
-                err = tr("Image EOF detected before image complete");
+                err = tr("Image EOF detected before the image was complete");
                 break;
             case GifFile::ErrorCode::SUCCEEDED:
                 break;
             }
-            WingMessageBox::critical(this, qAppName(),
-                                     tr("OpenFailed - ") + err);
+            QMessageBox::critical(this, qAppName(),
+                                  tr("Could not open the GIF. %1").arg(err));
         }
     } else {
-        Toast::toast(this, QStringLiteral("open"), tr("InvalidGif"));
+        Toast::toast(this, QStringLiteral("open"), tr("Invalid GIF file"));
     }
 }
 
 GifFile::ErrorCode MainWindow::readGif(const QString &gif) {
-    WaitingLoop dw(tr("ReadingGif"));
+    WaitingLoop dw(tr("Reading GIF..."), this);
     auto r = _model->readGifFile(gif);
 
     switch (r) {
@@ -1210,6 +1608,7 @@ GifFile::ErrorCode MainWindow::readGif(const QString &gif) {
         return r;
     }
 
+    _editor->stopDrawing();
     if (_gallery->currentIndex().row() == 0) {
         auto index = _model->index(0);
         emit _gallery->selectionModel()->currentRowChanged(index, index);
@@ -1224,9 +1623,9 @@ bool MainWindow::writeGif(const QString &gif, QString &comment,
                           unsigned int loopCount) {
     GifWriter writer;
     connect(&writer, &GifWriter::sigUpdateUIProcess, this,
-            [] { qApp->processEvents(); });
+            [] { qApp->processEvents(QEventLoop::ExcludeUserInputEvents); });
 
-    WaitingLoop dw(tr("WritingGif"));
+    WaitingLoop dw(tr("Writing GIF..."), this);
     writer.setExtString(comment);
     comment = writer.extString();
     auto ret = writer.save(gif, loopCount, _model->frameCount(),
@@ -1239,7 +1638,7 @@ bool MainWindow::writeGif(const QString &gif, QString &comment,
 }
 
 bool MainWindow::exportGifFrames(const QString &dirPath, const char *ext,
-                                 bool isGlobal) {
+                                 const QVector<int> &indices) {
     if (_model->frameCount() == 0) {
         return false;
     }
@@ -1249,91 +1648,127 @@ bool MainWindow::exportGifFrames(const QString &dirPath, const char *ext,
         return false;
     }
 
-    WaitingLoop dw(tr("ExportingGif"));
-    QtConcurrent::blockingMap(
-        isGlobal ? getAllFrameIndices() : getSelectedIndices(),
-        [this, &dir, ext](int i) {
-            _model->image(i).save(dir.absoluteFilePath(QString::number(i)),
-                                  ext);
-        });
-
-    return true;
-}
-
-bool MainWindow::loadfromImages(const QStringList &filenames, int newInterval,
-                                qsizetype index, const QSize &size) {
-    if (_model->frameCount() + filenames.size() > FRAME_COUNT_LIMIT) {
-        return false;
-    }
-
-    if (index < 0) {
-        index = qMax(_model->frameCount() - 1, qsizetype(0));
-    }
-    Q_ASSERT(index < _model->frameCount());
-    Q_ASSERT(_model->frameCount() > 0);
-
-    int total = filenames.size();
-    undo.push(new InsertFrameCommand(
-        _model, index,
-        [this, filenames](int index) -> QPair<int, QImage> {
-            QImage img;
-            auto f = filenames.at(index);
-            if (!img.load(f)) {
-                return {-1, {}};
-            }
-
-            auto osize = _model->frameSize();
-            if (img.size() != osize) {
-                osize.scale(osize, Qt::KeepAspectRatio);
-            }
-            return qMakePair(FRAME_DEFAULT_DELAY, img);
-        },
-        total));
-
-    return true;
-}
-
-bool MainWindow::loadfromGifs(const QStringList &gifs, qsizetype index,
-                              const QSize &size) {
-    auto curCount = _model->frameCount();
-    if (curCount + gifs.size() > FRAME_COUNT_LIMIT) {
-        return false;
-    }
-
-    if (index < 0) {
-        index = qMax(curCount - 1, qsizetype(0));
-    }
-    Q_ASSERT(index < curCount);
-    Q_ASSERT(curCount > 0);
-
-    QVector<QSharedPointer<GifFrame>> datas;
-    for (auto &gif : gifs) {
-        GifFile reader;
-        if (reader.load(gif) == GifFile::ErrorCode::SUCCEEDED) {
-            if (curCount + reader.frameCount() > FRAME_COUNT_LIMIT) {
-                return false;
-            }
-            auto osize = _model->frameSize();
-            if (osize != reader.size()) {
-                datas << QtConcurrent::blockingMapped<GifFile::data_type>(
-                    reader.begin(), reader.end(),
-                    [this, osize](const QSharedPointer<GifFrame> &frame)
-                        -> QSharedPointer<GifFrame> {
-                        auto delay = frame->delay();
-                        auto image = frame->image();
-                        return _model->generateFrame(
-                            image.scaled(osize, Qt::IgnoreAspectRatio,
-                                         Qt::SmoothTransformation),
-                            delay);
-                    });
-            } else {
-                datas.append(reader.cbegin(), reader.cend());
-            }
+    WaitingLoop dw(tr("Exporting GIF..."), this);
+    for (int i : indices) {
+        const auto filename =
+            QStringLiteral("%1.%2").arg(i).arg(QString::fromLatin1(ext));
+        if (!_model->image(i).save(dir.absoluteFilePath(filename), ext)) {
+            return false;
         }
     }
+    return !indices.isEmpty();
+}
 
-    undo.push(new InsertFrameCommand(_model, index, datas));
-    return true;
+void MainWindow::prepareFrames(const QSize &size, qsizetype count,
+                               FrameSource source, FrameBatchReady ready,
+                               std::optional<Qt::AspectRatioMode> mode,
+                               FrameBatch frames) {
+    if (!isSupportedGifCanvas(size) || count < 1 || count > FRAME_COUNT_LIMIT) {
+        QMessageBox::warning(this, qAppName(),
+                             tr("The GIF canvas or frame count is too large."));
+        return;
+    }
+
+    frames.reserve(count);
+    for (qsizetype i = frames.size(); i < count; ++i) {
+        auto [delay, image] = source(i);
+        if (image.isNull()) {
+            QMessageBox::warning(this, qAppName(),
+                                 tr("Could not read frame %1.").arg(i + 1));
+            return;
+        }
+        if (image.size() != size && !mode) {
+            auto page = new FrameFitDialog(image, size, this);
+            _actionSidebar->present(
+                tr("Fit Frames to GIF Canvas"), page,
+                [this, page, size, count, source = std::move(source),
+                 ready = std::move(ready),
+                 frames = std::move(frames)]() mutable {
+                    const auto fitting = page->mode();
+                    prepareFrames(size, count, std::move(source),
+                                  std::move(ready), fitting, std::move(frames));
+                });
+            return;
+        }
+        if (image.size() != size) {
+            image = FrameFitDialog::fitImage(image, size, *mode);
+        }
+        auto frame = _model->generateFrame(image, delay);
+        if (!frame) {
+            QMessageBox::warning(this, qAppName(),
+                                 tr("Could not store frame %1.").arg(i + 1));
+            return;
+        }
+        frames.append(frame);
+    }
+    ready(std::move(frames), mode.value_or(Qt::IgnoreAspectRatio));
+}
+
+GifLayers MainWindow::fittedLayers(GifLayers layers, const FrameBatch &source,
+                                   const FrameBatch &batch,
+                                   Qt::AspectRatioMode mode) {
+    Q_ASSERT(!source.isEmpty() && source.size() == batch.size());
+    const auto from = source.first()->size();
+    const auto size = batch.first()->size();
+    if (from == size) {
+        return layers;
+    }
+    QSizeF fitted = QSizeF(from).scaled(size, mode);
+    if (mode == Qt::KeepAspectRatio) {
+        fitted = from.scaled(size, mode).expandedTo(QSize(1, 1));
+    }
+    auto dx = (size.width() - fitted.width()) / 2;
+    auto dy = (size.height() - fitted.height()) / 2;
+    QTransform matrix;
+    matrix.translate(mode == Qt::KeepAspectRatio ? int(dx) : dx,
+                     mode == Qt::KeepAspectRatio ? int(dy) : dy);
+    matrix.scale(fitted.width() / from.width(),
+                 fitted.height() / from.height());
+    LayerStack::transform(layers, matrix, true, true);
+    QHash<quint64, quint64> ids;
+    for (int i = 0; i < source.size(); ++i) {
+        ids.insert(source.at(i)->id(), batch.at(i)->id());
+    }
+    return LayerStack::copy(layers, ids);
+}
+
+void MainWindow::insertFrames(qsizetype index, FrameBatch frames,
+                              std::function<void()> onInserted,
+                              GifLayers layers) {
+    if (frames.isEmpty()) {
+        return;
+    }
+    if (frames.size() > FRAME_COUNT_LIMIT - _model->frameCount()) {
+        QMessageBox::warning(this, qAppName(), tr("Too many GIF frames."));
+        return;
+    }
+    const auto size = _model->frameSize();
+    const auto ready = [this, index, layers, frames,
+                        onInserted = std::move(onInserted)](
+                           FrameBatch batch, Qt::AspectRatioMode mode) {
+        auto command = new InsertFrameCommand(_model, index, batch);
+        if (!layers.isEmpty()) {
+            command->setLayers(fittedLayers(layers, frames, batch, mode));
+        }
+        undo.push(command);
+        if (onInserted) {
+            onInserted();
+        }
+    };
+    if (std::all_of(frames.cbegin(), frames.cend(), [size](const auto &frame) {
+            return frame->size() == size;
+        })) {
+        ready(std::move(frames), Qt::IgnoreAspectRatio);
+        return;
+    }
+    const auto count = frames.size();
+    prepareFrames(
+        size, count,
+        [frames = std::move(frames)](qsizetype i) {
+            const auto &frame = frames.at(i);
+            return qMakePair(frame->delay(), frame->image());
+        },
+        std::move(ready));
 }
 
 void MainWindow::setSaved(bool b) {
@@ -1341,13 +1776,15 @@ void MainWindow::setSaved(bool b) {
 }
 
 bool MainWindow::ensureSafeClose() {
-    if (!undo.isClean()) {
-        if (WingMessageBox::question(
-                this, tr("ConfirmClose"),
-                tr("ConfirmSave") + "\n" +
-                    (isNewGif() ? tr("Untitled") : _curfilename)) ==
-            QMessageBox::No)
+    finishDrawing();
+    if (isNewGif() || !undo.isClean()) {
+        if (QMessageBox::question(
+                this, tr("Unsaved Changes"),
+                tr("Close %1 without saving changes?")
+                    .arg(isNewGif() ? tr("Untitled") : _curfilename)) ==
+            QMessageBox::No) {
             return false;
+        }
     }
     return true;
 }
@@ -1366,22 +1803,53 @@ bool MainWindow::checkIsGif(QString filename) {
 }
 
 void MainWindow::setEditModeEnabled(bool b) {
-    updatePlayState();
+    if (!b) {
+        finishDrawing();
+        _actionSidebar->dismiss();
+    }
+    _editModeEnabled = b;
     updateGifMessage();
 
-    for (auto &item : m_editStateWidgets) {
-        item->setEnabled(b);
-    }
     m_iBatch->setEnabled(isGLobalOp());
     updateGlobalMark();
     m_iSaved->setEnabled(b);
+    updatePlayState();
 }
 
 void MainWindow::updatePlayState() {
-    auto b = _player->isPlaying();
-    _btnPlayerStop->setEnabled(b);
-    for (auto &item : _playDisWidgets) {
-        item->setEnabled(!b);
+    const bool playing = _player->isPlaying();
+    _btnPlayerStop->setEnabled(playing);
+    for (auto item : _playDisWidgets) {
+        if (!m_editStateWidgets.contains(item)) {
+            item->setEnabled(!playing);
+        }
+    }
+    updateEditStateWidgets();
+    const auto locked = _editor->drawingActive();
+    for (int i = 0; i < m_ribbon->count(); ++i) {
+        auto page = qobject_cast<RibbonTabContent *>(m_ribbon->widget(i));
+        if (page && page != _drawingPage && locked) {
+            page->setToolGroupsEnabled(false);
+        }
+    }
+    _playShortcut->setEnabled(!locked);
+}
+
+void MainWindow::updateEditStateWidgets() {
+    const bool playing = _player && _player->isPlaying();
+    for (auto item : m_editStateWidgets) {
+        bool enabled =
+            _editModeEnabled && (!playing || !_playDisWidgets.contains(item));
+        if (item == _drawingPage) {
+            enabled = canDrawOnCurrentFrame();
+        } else if (_editor->drawingActive()) {
+            enabled = false;
+        }
+        if (auto page = qobject_cast<RibbonTabContent *>(item)) {
+            page->setToolGroupsEnabled(enabled);
+        } else {
+            item->setEnabled(enabled);
+        }
     }
 }
 
@@ -1441,19 +1909,24 @@ void MainWindow::updateGifMessage() {
     }
 }
 
-int MainWindow::getNewFrameInterval() {
-    bool ok;
-    auto ret = WingInputDialog::getInt(this, tr("NewFrame"),
-                                       tr("InputNewFrameInterval(keep10ms)"),
-                                       60, 10, 65530, 10, &ok);
-    if (ok) {
-        return ret - ret % 10;
-    } else {
-        return -1;
-    }
+void MainWindow::showFrameDelay(const QString &title,
+                                std::function<void(int)> apply) {
+    auto page = new SidebarForm(this);
+    auto delay =
+        page->spin(tr("Frame delay"), QStringLiteral("actionInsertDelay"),
+                   GifFile::delayLimitMin(), GifFile::delayLimitMax(), 60);
+    delay->setSingleStep(10);
+    delay->setSuffix(QStringLiteral(" ms"));
+    page->note(tr("Delay is rounded to 10 ms."));
+    _actionSidebar->present(title, page, [delay, apply = std::move(apply)] {
+        apply(delay->value());
+    });
 }
 
-void MainWindow::setAsNewGif() { _curfilename = QStringLiteral(":"); }
+void MainWindow::setAsNewGif() {
+    _saveLoop = 0;
+    _curfilename = QStringLiteral(":");
+}
 
 bool MainWindow::isNewGif() const {
     return _curfilename == QStringLiteral(":");
@@ -1474,8 +1947,9 @@ bool MainWindow::checkGlobalModifiers(const Qt::KeyboardModifiers &mods) {
 void MainWindow::closeEvent(QCloseEvent *event) {
     _player->stop();
     if (_editor->isCuttingMode()) {
-        auto ret =
-            WingMessageBox::question(this, qAppName(), tr("StillCuttingExit"));
+        auto ret = QMessageBox::question(
+            this, qAppName(),
+            tr("The current crop operation is not finished. Exit anyway?"));
         if (ret == QMessageBox::No) {
             event->ignore();
             return;
@@ -1494,7 +1968,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 }
 
 void MainWindow::keyPressEvent(QKeyEvent *event) {
-    if (_model->frameCount() > 0) {
+    if (_model->frameCount() > 0 && !_editor->drawingActive()) {
         m_iBatch->setEnabled(checkGlobalModifiers(event->modifiers()));
         updateGlobalMark();
 
@@ -1514,7 +1988,7 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
             }
         }
     }
-    FramelessMainWindow::keyPressEvent(event);
+    QMainWindow::keyPressEvent(event);
 }
 
 void MainWindow::keyReleaseEvent(QKeyEvent *event) {
@@ -1522,20 +1996,20 @@ void MainWindow::keyReleaseEvent(QKeyEvent *event) {
         m_iBatch->setEnabled(false);
         updateGlobalMark();
     }
-    FramelessMainWindow::keyReleaseEvent(event);
+    QMainWindow::keyReleaseEvent(event);
 }
 
 void MainWindow::focusInEvent(QFocusEvent *event) {
     m_iBatch->setEnabled(
         checkGlobalModifiers(QGuiApplication::keyboardModifiers()));
     updateGlobalMark();
-    FramelessMainWindow::focusInEvent(event);
+    QMainWindow::focusInEvent(event);
 }
 
 void MainWindow::enterEvent(QEnterEvent *event) {
     m_iBatch->setEnabled(checkGlobalModifiers(event->modifiers()));
     updateGlobalMark();
-    FramelessMainWindow::enterEvent(event);
+    QMainWindow::enterEvent(event);
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
@@ -1548,5 +2022,5 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
             }
         }
     }
-    return FramelessMainWindow::eventFilter(watched, event);
+    return QMainWindow::eventFilter(watched, event);
 }

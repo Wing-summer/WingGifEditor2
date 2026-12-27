@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -18,9 +18,9 @@
 #ifndef FILEINFODIALOG_H
 #define FILEINFODIALOG_H
 
-#include "framelessdialogbase.h"
+#include <QDialog>
 
-class FileInfoDialog : public FramelessDialogBase {
+class FileInfoDialog : public QDialog {
     Q_OBJECT
 public:
     FileInfoDialog(const QString &filename, const QSize &gifSize,

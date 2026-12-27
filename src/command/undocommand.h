@@ -18,9 +18,9 @@
 #ifndef UNDOCOMMAND_H
 #define UNDOCOMMAND_H
 
-#include "class/gifcontentmodel.h"
-
 #include <QUndoCommand>
+
+#include "model/gifcontentmodel.h"
 
 class UndoCommand : public QUndoCommand {
 public:

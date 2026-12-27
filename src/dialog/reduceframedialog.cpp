@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -16,16 +16,16 @@
 */
 
 #include "reduceframedialog.h"
-#include "utilities.h"
-#include <QShortcut>
 
+#include <QShortcut>
 #include <QVBoxLayout>
 
+#include "utilities.h"
+
 ReduceFrameDialog::ReduceFrameDialog(int max, QWidget *parent)
-    : FramelessDialogBase(parent) {
-    auto widget = new QWidget(this);
-    auto layout = new QVBoxLayout(widget);
-    layout->addWidget(new QLabel(tr("ReduceCount"), this));
+    : QDialog(parent) {
+    auto layout = new QVBoxLayout(this);
+    layout->addWidget(new QLabel(tr("Frames to Remove"), this));
     layout->addSpacing(3);
 
     sbcount = new QSpinBox(this);
@@ -34,7 +34,7 @@ ReduceFrameDialog::ReduceFrameDialog(int max, QWidget *parent)
     sbcount->setValue(1);
     layout->addWidget(sbcount);
     layout->addSpacing(5);
-    layout->addWidget(new QLabel(tr("ReduceStart"), this));
+    layout->addWidget(new QLabel(tr("Remove From"), this));
     layout->addSpacing(3);
 
     sbfrom = new QSpinBox(this);
@@ -43,7 +43,7 @@ ReduceFrameDialog::ReduceFrameDialog(int max, QWidget *parent)
     sbfrom->setMaximum(max);
     layout->addWidget(sbfrom);
     layout->addSpacing(5);
-    layout->addWidget(new QLabel(tr("ReduceEnd"), this));
+    layout->addWidget(new QLabel(tr("Remove To"), this));
     sbto = new QSpinBox(this);
     sbto->setMinimum(2);
     sbto->setMaximum(max);
@@ -61,8 +61,8 @@ ReduceFrameDialog::ReduceFrameDialog(int max, QWidget *parent)
     connect(s, &QShortcut::activated, this, &ReduceFrameDialog::on_accept);
     layout->addWidget(dbbox);
 
-    buildUpContent(widget);
-    setWindowTitle(tr("ReduceFrameDialog"));
+    adjustSize();
+    setWindowTitle(tr("Reduce Frame Rate"));
     setWindowIcon(ICONRES(QStringLiteral("rmframe")));
 }
 

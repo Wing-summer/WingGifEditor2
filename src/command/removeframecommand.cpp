@@ -27,7 +27,7 @@ RemoveFrameCommand::RemoveFrameCommand(GifContentModel *model,
     }
 
     _indices = findices;
-    std::sort(_indices.begin(), _indices.end(), std::greater<int>());
+    std::sort(_indices.begin(), _indices.end());
     for (auto i : std::as_const(_indices)) {
         if (i < 0 || i >= model->frameCount()) {
             continue;
@@ -43,6 +43,7 @@ void RemoveFrameCommand::undo() {
         gif->insertFrame(_indices.at(i), imgs.at(i));
     }
 
+    gif->swapLayers(_layers, {});
     if (auto lv = gif->linkedListView(); lv && !_indices.isEmpty()) {
         lv->clearSelection();
         for (auto i : std::as_const(_indices)) {
@@ -61,6 +62,7 @@ void RemoveFrameCommand::redo() {
         }
     }
 
+    _layers = gif->pruneLayers();
     if (auto lv = gif->linkedListView(); lv && !_indices.isEmpty()) {
         lv->clearSelection();
         auto l = _indices.last();

@@ -31,6 +31,8 @@ public:
     void redo() override;
 
 private:
+    GifLayers _other;
+    FrameIds _scope;
     Qt::Orientation _dir;
     QMap<int, QSharedPointer<GifFrame>> _oldcache, _newcache;
 };

@@ -1,5 +1,5 @@
 /*==============================================================================
-** Copyright (C) 2024-2027 WingSummer
+** Copyright (C) 2026-2029 WingSummer
 **
 ** This program is free software: you can redistribute it and/or modify it under
 ** the terms of the GNU Affero General Public License as published by the Free
@@ -16,16 +16,17 @@
 */
 
 #include "cropgifdialog.h"
-#include "utilities.h"
+
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QPushButton>
 
-CropGifDialog::CropGifDialog(QWidget *parent) : FramelessDialogBase(parent) {
+#include "utilities.h"
+
+CropGifDialog::CropGifDialog(QWidget *parent) : QDialog(parent) {
     setAttribute(Qt::WA_ShowWithoutActivating);
 
-    auto widget = new QWidget(this);
-    auto layout = new QFormLayout(widget);
+    auto layout = new QFormLayout(this);
     layout->setHorizontalSpacing(8);
     layout->setVerticalSpacing(10);
 
@@ -46,7 +47,7 @@ CropGifDialog::CropGifDialog(QWidget *parent) : FramelessDialogBase(parent) {
 
     int id = 0;
 
-    auto b = new QPushButton(tr("Cut"), this);
+    auto b = new QPushButton(tr("Crop"), this);
     b->setCheckable(true);
     connect(b, &QPushButton::toggled, this, [this](bool b) {
         m_rect.setRect(m_x->value(), m_y->value(), m_w->value(), m_h->value());
@@ -61,10 +62,10 @@ CropGifDialog::CropGifDialog(QWidget *parent) : FramelessDialogBase(parent) {
 
     layout->addRow(buttonLayout);
     setFocusPolicy(Qt::StrongFocus);
-    widget->setMinimumWidth(280);
-    buildUpContent(widget);
+    setMinimumWidth(280);
+    adjustSize();
     setWindowIcon(ICONRES(QStringLiteral("cutpic")));
-    setWindowTitle(tr("CropGif"));
+    setWindowTitle(tr("Crop GIF"));
 
     this->layout()->setSizeConstraint(QLayout::SetFixedSize);
 }

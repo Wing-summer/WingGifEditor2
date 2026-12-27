@@ -14,13 +14,13 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include "ribbonbuttongroup.h"
+
 namespace Ui {
 class RibbonTabContent;
-}
+} // namespace Ui
 
 // modified by wingsummer
-
-QT_FORWARD_DECLARE_CLASS(RibbonButtonGroup)
 
 class RibbonTabContent : public QWidget {
     Q_OBJECT
@@ -48,6 +48,9 @@ public:
     ///
     /// \return The number of button groups
     int groupCount() const;
+
+    /// Enable the tool groups without disabling horizontal navigation.
+    void setToolGroupsEnabled(bool enabled);
 
 protected:
     virtual QSize sizeHint() const override;

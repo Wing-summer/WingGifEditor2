@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <g fill="#1196da" data-theme-fill="accent">
+    <path d="M2 10a10 10 0 0 1 19.8 3H19.3A7.5 7.5 0 0 0 4.6 10H8l-4 5-4-5z"/>
+    <path d="M11 6h2v5l3 2-1.2 1.8L11 12z M5.5 16a7.5 7.5 0 0 0 7.5 3.4v2.5A10 10 0 0 1 3.5 17.5z"/>
+    <path d="M17.5 14H20v3.5h3.5V20H20v3.5h-2.5V20H14v-2.5h3.5z"/>
+  </g>
+</svg>
