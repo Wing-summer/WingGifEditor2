@@ -282,6 +282,18 @@ def write_index(destination: Path, tag: str, sha: str, assets: list[dict]) -> No
         "".join(f"{item['sha256']}  {item['file']}\n" for item in assets), encoding="utf-8")
 
 
+def checksum_table(checksum_file: Path, file_label: str) -> str:
+    lines = checksum_file.read_text(encoding="utf-8").splitlines()
+    if not lines:
+        return ""
+    rows = [f"| {file_label} | SHA-256 |", "| --- | --- |"]
+    for line in lines:
+        digest, filename = line.split("  ", 1)
+        filename = filename.replace("|", r"\|")
+        rows.append(f"| `{filename}` | `{digest}` |")
+    return "\n".join(rows)
+
+
 def mirror(source: Path, destination: Path) -> None:
     manifest = json.loads((source / "release.json").read_text())
     destination.mkdir()
