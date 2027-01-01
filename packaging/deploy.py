@@ -8,6 +8,7 @@ import shutil
 import subprocess
 
 from wingsetup import BuildContext, ProjectHooks
+from wingsetup.backends.flatpak import flatpak_options
 
 from qt_sdk import qt_path
 
@@ -109,6 +110,18 @@ def portable(entry: Path, destination: Path) -> Path:
     return executable
 
 
+def flatpak_runtime_libraries(ctx: BuildContext) -> set[str]:
+    options = flatpak_options(ctx)
+    ref = f"{options.runtime}/{ctx.target.arch}/{options.runtime_version}"
+    location = Path(run("flatpak", "info", f"--{options.installation}",
+                        "--show-location", ref))
+    files = location / "files"
+    directories = (files / "lib", files / "lib64",
+                   files / "lib" / f"{ctx.target.arch}-linux-gnu")
+    return {file.name for directory in directories for file in directory.glob("*.so*")
+            if file.is_file()}
+
+
 class GifEditorHooks(ProjectHooks):
     def deploy(self, ctx: BuildContext) -> None:
         backend = ctx.target.backend
@@ -125,6 +138,11 @@ class GifEditorHooks(ProjectHooks):
                 bundle / f"Contents/Resources/{APP}.icns")
             docs(ctx.app_dir)
             qt_catalogs(bundle / "Contents/Resources/translations")
+            (bundle / "Contents/Resources/qt.conf").write_text(
+                "[Paths]\nPrefix=.\nPlugins=PlugIns\n"
+                "Translations=Resources/translations\n",
+                encoding="utf-8",
+            )
             return
         if backend == "inno":
             put(PACKAGING / "ChineseSimplified.isl",
@@ -141,6 +159,11 @@ class GifEditorHooks(ProjectHooks):
         elif backend == "appimage":
             docs(ctx.app_dir)
             qt_plugins(ctx.layout.plugins)
+        elif backend == "flatpak":
+            docs(ctx.app_dir)
+            elf_runtime(ctx.app_dir / APP, ctx.layout.libraries, ctx.layout.plugins,
+                        ctx.prefix_dir / "translations",
+                        flatpak_runtime_libraries(ctx))
 
     def after_deploy(self, ctx: BuildContext) -> None:
         backend = ctx.target.backend
@@ -151,13 +174,8 @@ class GifEditorHooks(ProjectHooks):
             elf_runtime(ctx.app_dir / APP, ctx.layout.libraries, ctx.layout.plugins,
                         ctx.prefix_dir / "translations")
             return
-        if backend not in {"rpm", "arch", "flatpak"}:
+        if backend not in {"rpm", "arch"}:
             return
-        external = None
-        if backend == "flatpak":
-            runtime = run("flatpak", "info", "--user", "--show-location",
-                          f"org.freedesktop.Platform/{ctx.target.arch}/25.08")
-            external = {file.name for file in (Path(runtime) / "files/lib").rglob("*.so*")}
         # Executable-relative payloads avoid collisions with distro Qt packages.
         private = ctx.prefix_dir / "lib/winggifeditor2"
         entry = private / "bin" / APP
@@ -165,11 +183,9 @@ class GifEditorHooks(ProjectHooks):
         launcher = ctx.app_dir / APP
         launcher.rename(entry)
         docs(entry.parent)
-        elf_runtime(entry, private / "lib", private / "plugins", private / "translations",
-                    external)
+        elf_runtime(entry, private / "lib", private / "plugins", private / "translations")
         launcher.write_text(
             '#!/bin/sh\nexec "$(dirname "$0")/../lib/winggifeditor2/bin/WingGifEditor2" "$@"\n',
             encoding="utf-8",
         )
         launcher.chmod(0o755)
-

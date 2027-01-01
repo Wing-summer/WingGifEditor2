@@ -1289,7 +1289,7 @@ void MainWindow::on_sponsor() {
 
 void MainWindow::on_wiki() {
     QDesktopServices::openUrl(QUrl(
-        QStringLiteral("https://github.com/Wing-summer/WingGifEditor2/wiki")));
+        QStringLiteral("https://wing-summer.github.io/WingGifEditor2Wiki/")));
 }
 
 RibbonTabContent *MainWindow::buildFilePage(RibbonTabContent *tab) {

@@ -19,13 +19,13 @@ jobs:
         shell: bash
         run: |
           git config --global url.https://github.com/.insteadOf 'git@github.com:'
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: '3.14'
       - uses: ./.github/actions/install-qt
         with:
           version: '6.12.1'
@@ -41,3 +41,34 @@ jobs:
         run: cmake --build build
       - name: Test GIF round trips
         run: ctest --test-dir build --output-on-failure
+      - uses: actions/checkout@v7
+        if: runner.os == 'Linux'
+        with:
+          repository: Wing-summer/WingSetup
+          ref: ${{ vars.WINGSETUP_REF || 'main' }}
+          path: build/WingSetup
+          persist-credentials: false
+      - name: Prepare macOS cross-build tools
+        if: runner.os == 'Linux'
+        env:
+          MACOS_SDK_URL: ${{ vars.MACOS_SDK_URL }}
+          MACOS_SDK_SHA256: ${{ vars.MACOS_SDK_SHA256 }}
+        run: |
+          bash build/WingSetup/ci/macos-tools.sh build/macos-inputs compile
+          bash packaging/macos-dependencies.sh build/macos-inputs
+      - name: Compile macOS arm64 on Linux
+        if: runner.os == 'Linux'
+        env:
+          WINGGIF_BUILD_JOBS: '3'
+        run: |
+          python packaging/macos_cross.py --check \
+            --sdk "$MACOS_SDK_ROOT" --qt-host "$QT_ROOT_DIR" --qt-target "$WINGGIF_DARWIN_QT" \
+            --availability-source "$WINGGIF_DARWIN_AVAILABILITY_SOURCE"
+      - uses: actions/upload-artifact@v7
+        if: failure() && runner.os == 'Linux'
+        with:
+          name: macos-cross-build-logs
+          path: |
+            build/packaging/macos-check/*/build/configure.log
+            build/packaging/macos-check/*/build/build.log
+          if-no-files-found: ignore

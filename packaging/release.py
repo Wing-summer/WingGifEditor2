@@ -27,6 +27,16 @@ MIRROR = {("windows", "x86_64", "inno"), ("linux", "x86_64", "appimage"),
           ("macos", "aarch64", "dmg")}
 SYSTEMS = {"Darwin": "macos", "Windows": "windows", "Linux": "linux",
            "FreeBSD": "freebsd"}
+MACOS_QT_PLUGINS = (
+    "platforms/libqcocoa.dylib",
+    "platforms/libqoffscreen.dylib",
+    "styles/libqmacstyle.dylib",
+    "imageformats/libqgif.dylib",
+    "imageformats/libqico.dylib",
+    "imageformats/libqjpeg.dylib",
+    "imageformats/libqsvg.dylib",
+    "iconengines/libqsvgicon.dylib",
+)
 
 
 def version(tag: str) -> str:
@@ -39,12 +49,27 @@ def command(*args) -> None:
     subprocess.run([str(arg) for arg in args], check=True)
 
 
+def command_with_log(log_path: Path, *args) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    argv = [str(arg) for arg in args]
+    with log_path.open("w", encoding="utf-8", buffering=1) as log:
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, encoding="utf-8", errors="replace") as process:
+            assert process.stdout is not None
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                log.write(line)
+            if exit_code := process.wait():
+                raise subprocess.CalledProcessError(exit_code, argv)
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def describe(job: dict, tag: str, executable: Path, work: Path) -> dict:
+def describe(job: dict, tag: str, executable: Path, work: Path,
+             qt_target: Path | None = None) -> dict:
     build_version = version(tag)
     system, arch = job["platform"], job["arch"]
     url = "https://github.com/Wing-summer/WingGifEditor2"
@@ -80,6 +105,9 @@ def describe(job: dict, tag: str, executable: Path, work: Path) -> dict:
         "makeself": {"payload": str(portable), "startup": str(BASE / "self-extract.sh")},
         "script": {"recipe": str(work / "recipes-input/script"), "entry": "install.sh"},
     }
+    if qt_target is not None:
+        options["macos"].update(qt_sdk=str(qt_target),
+                                qt_plugins=list(MACOS_QT_PLUGINS))
     targets = {}
     for name in job["targets"]:
         target = {"arch": "any" if name in RECIPES else arch, "platform": system,
@@ -115,7 +143,8 @@ def prepare_recipes(tag: str, work: Path) -> None:
     script.chmod(0o755)
 
 
-def build(job: dict, tag: str, work: Path, existing: Path | None) -> Path:
+def build(job: dict, tag: str, work: Path, existing: Path | None,
+          extra_options: tuple[str, ...] = ()) -> Path:
     directory = existing.resolve() if existing else work / "build"
     system = job["platform"]
     if not existing:
@@ -126,15 +155,17 @@ def build(job: dict, tag: str, work: Path, existing: Path | None) -> Path:
                         "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.4"]
         if job.get("system") in {"freebsd", "riscv64"}:
             options.append("-DWINGGIF_USE_FRAMELESS=OFF")
-        command("cmake", "-G", "Ninja", "-S", ROOT, "-B", directory,
-                "-DCMAKE_BUILD_TYPE=Release",
-                f"-DWINGGIF_PACKAGE_VERSION={version(tag)}", *options)
-        command("cmake", "--build", directory, "--parallel", os.environ.get("WINGGIF_BUILD_JOBS", "3"))
+        command_with_log(directory / "configure.log", "cmake", "-G", "Ninja",
+                         "-S", ROOT, "-B", directory, "-DCMAKE_BUILD_TYPE=Release",
+                         f"-DWINGGIF_PACKAGE_VERSION={version(tag)}", *options,
+                         *extra_options)
+        command_with_log(directory / "build.log", "cmake", "--build", directory,
+                         "--parallel", os.environ.get("WINGGIF_BUILD_JOBS", "3"))
     return directory / (APP + {"Windows": ".exe", "Darwin": ".app"}.get(system, ""))
 
 
 def package(job_id: str, tag: str, root: Path, existing: Path | None,
-            selected: list[str] | None) -> None:
+            selected: list[str] | None, *, qt_target: Path | None = None) -> None:
     from deploy import portable
     from wingsetup.config import load_config
     from wingsetup.core import run_target
@@ -160,7 +191,8 @@ def package(job_id: str, tag: str, root: Path, existing: Path | None,
     if job["platform"] != "Darwin" and set(job["targets"]) & {"archive", "makeself"}:
         portable(executable, work / "portable")
     configuration = work / "packages.json"
-    configuration.write_text(json.dumps(describe(job, tag, executable, work), indent=2))
+    configuration.write_text(json.dumps(
+        describe(job, tag, executable, work, qt_target), indent=2))
     config = load_config(configuration)
     items = []
     for target in config.targets:
@@ -186,7 +218,10 @@ def package(job_id: str, tag: str, root: Path, existing: Path | None,
             if target.backend == "inno" and result.path.suffix == ".exe":
                 fmt = "inno"
             if target.backend == "macos" and fmt == "app.zip":
-                command("ditto", "-x", "-k", result.path, work / "portable")
+                if qt_target is None:
+                    command("ditto", "-x", "-k", result.path, work / "portable")
+                else:
+                    command("bsdtar", "-xf", result.path, "-C", work / "portable")
             if result.path.name.endswith(".AppImage.zsync"):
                 fmt = "zsync"
             elif result.path.name.endswith(".AppImage"):
@@ -266,6 +301,21 @@ def mirror(source: Path, destination: Path) -> None:
     write_index(destination, manifest["tag"], manifest["sha"], assets)
 
 
+def workflow_matrix(validation: bool = False) -> dict:
+    enabled = [job for job in MATRIX if validation or job.get("release", True)]
+    jobs = [{"system": "native", "qt": "", **job}
+            for job in enabled if job["platform"] != "Darwin"]
+    macos = [job for job in enabled if job["platform"] == "Darwin"]
+    if macos:
+        hosts = {(job["runner"], job["qt"]) for job in macos}
+        if len(hosts) != 1:
+            raise ValueError("All macOS targets must share a runner and a host Qt SDK")
+        [(runner, host_qt)] = hosts
+        jobs.append({"system": "macos-cross", "runner": runner, "platform": "Darwin",
+                     "arch": "universal2", "qt": host_qt, "id": "macos"})
+    return {"include": jobs}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -290,8 +340,7 @@ def main() -> None:
     if args.command == "matrix":
         if args.tag:
             version(args.tag)
-        print(json.dumps({"include": [job for job in MATRIX
-                                      if args.validation or job.get("release", True)]}))
+        print(json.dumps(workflow_matrix(args.validation)))
     elif args.command == "package":
         package(args.job, args.tag, args.root, args.existing, args.target)
     elif args.command == "collect":
